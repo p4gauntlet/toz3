@@ -88,16 +88,17 @@ std::vector<std::pair<cstring, z3::expr>> collectOutputs(const P4State *state,
     }
     return outputs;
 }
-}  // namespace
 
-std::vector<std::pair<cstring, z3::expr>> run_arch_block(Z3Visitor *visitor,
-                                                         const IR::Expression *block,
-                                                         const IR::Type *param_type,
-                                                         cstring param_name) {
+std::vector<std::pair<cstring, z3::expr>> evaluateArchitectureArgument(
+    Z3Visitor *visitor, const IR::Expression *argument, const IR::Type *param_type,
+    cstring param_name) {
     auto *state = visitor->get_state();
-    visitor->visit(block);
+    visitor->visit(argument);
     param_type = architecture_type(param_type);
     const auto *constructed_expr = state->get_expr_result()->cast_allocate(param_type);
+    if (const auto *aggregate = constructed_expr->to<StructBase>()) {
+        return aggregate->get_z3_vars(param_name);
+    }
     const auto *resolved_type = constructed_expr->get_p4_type();
     // Externs have no executable architecture block or observable output summary.
     if (constructed_expr->is<ExternInstance>()) {
@@ -160,7 +161,6 @@ std::vector<std::pair<cstring, z3::expr>> run_arch_block(Z3Visitor *visitor,
     return state_vars;
 }
 
-namespace {
 using ConstructorArguments = ordered_map<const IR::Parameter *, const IR::Expression *>;
 
 ConstructorArguments mapConstructorArguments(const ParamInfo &param_info) {
@@ -220,7 +220,7 @@ void appendArchitectureArgument(Z3Visitor *visitor, const IR::Parameter *param,
     }
     CHECK_NULL(arg_expr);
     if (const auto *cce = arg_expr->to<IR::ConstructorCallExpression>()) {
-        if (visitor->get_state()->resolve_type(cce->constructedType)->is<IR::Type_Package>()) {
+        if (state->resolve_type(cce->constructedType)->is<IR::Type_Package>()) {
             const auto *instance = new IR::Declaration_Instance(
                 IR::ID(param_name), cce->constructedType, cce->arguments);
             for (const auto &sub_result : gen_state_from_instance(visitor, instance)) {
@@ -228,37 +228,30 @@ void appendArchitectureArgument(Z3Visitor *visitor, const IR::Parameter *param,
             }
             return;
         }
-        auto state_result = run_arch_block(
-            visitor, cce, visitor->get_state()->resolve_type(param_type), param_name);
-        merged_vec->insert({param_name, {state_result, param_type}});
     } else if (const auto *path = arg_expr->to<IR::PathExpression>()) {
-        const auto *decl = state->find_static_decl(path->path->name);
-        if (decl == nullptr) {
-            auto state_result =
-                run_arch_block(visitor, path, state->resolve_type(param_type), param_name);
-            merged_vec->insert({param_name, {state_result, param_type}});
+        if (const auto *decl = state->find_static_decl(path->path->name)) {
+            const auto *di = decl->get_decl()->checkedTo<IR::Declaration_Instance>();
+            for (const auto &sub_result : gen_state_from_instance(visitor, di)) {
+                merged_vec->insert({param_name + sub_result.first, sub_result.second});
+            }
             return;
-        }
-        const auto *di = decl->get_decl()->checkedTo<IR::Declaration_Instance>();
-        auto sub_results = gen_state_from_instance(visitor, di);
-        for (const auto &sub_result : sub_results) {
-            auto merged_name = param_name + sub_result.first;
-            auto variables = sub_result.second;
-            merged_vec->insert({merged_name, variables});
         }
     } else if (const auto *cst = arg_expr->to<IR::Literal>()) {
         visitor->visit(cst);
-        if (const auto *z3_val = visitor->get_state()->get_expr_result()->to<ValContainer>()) {
-            merged_vec->insert(
-                {param->name.name, {{{param->name.name, *z3_val->get_val()}}, param_type}});
-        } else {
+        const auto *z3_val = state->get_expr_result()->to<ValContainer>();
+        if (z3_val == nullptr) {
             throw UnsupportedFeatureError("Unsupported main argument " + arg_expr->toString() +
                                           " of type " + arg_expr->node_type_name());
         }
-    } else {
+        merged_vec->insert({param_name, {{{param_name, *z3_val->get_val()}}, param_type}});
+        return;
+    } else if (!arg_expr->is<IR::ListExpression>() && !arg_expr->is<IR::StructExpression>()) {
         throw UnsupportedFeatureError("Unsupported main argument " + arg_expr->toString() +
                                       " of type " + arg_expr->node_type_name());
     }
+    auto outputs = evaluateArchitectureArgument(visitor, arg_expr, state->resolve_type(param_type),
+                                                param_name);
+    merged_vec->insert({param_name, {std::move(outputs), param_type}});
 }
 }  // namespace
 
