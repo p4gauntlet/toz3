@@ -189,6 +189,10 @@ set(
   # ParsersUnroll changes a short extraction's error at an explicit stack index.
   # See tests/violated/parser_index_short_packet (not a fallback-limit failure).
   ${P4C_TEST_DIR}/core/parser-unroll-test1.p4
+  # FlattenHeaderUnion leaves a sibling valid when setInvalid() clears the
+  # union in the ingress control (1) or parser (2).
+  ${P4C_TEST_DIR}/bmv2/v1model/bmv2_invalid_hu_1.p4
+  ${P4C_TEST_DIR}/bmv2/v1model/bmv2_invalid_hu_2.p4
   # Union validity mismatches. STF confirms field-write/extraction
   # defects; BMv2's invalidation behavior masks the copy/retained-type defects.
   # CopyStructures expands union copies; FlattenHeaderUnion retains union stacks.
