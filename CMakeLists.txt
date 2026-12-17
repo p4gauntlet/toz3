@@ -151,6 +151,7 @@ set(VALIDATION_DRIVER "${CMAKE_CURRENT_SOURCE_DIR}/tools/run_validation_test.py"
 if(IS_DIRECTORY "${P4C_TEST_DIR}/core")
   set(core_dir "${P4C_TEST_DIR}/core")
   set(v1model_dir "${P4C_TEST_DIR}/bmv2/v1model")
+  set(v1model_suffix "")
   set(dpdk_pna_dir "${P4C_TEST_DIR}/dpdk/pna")
 
   # Select P4-16 inputs directly. Recursive globs would include references and errors.
@@ -177,6 +178,7 @@ else()
   # P4C revisions before p4lang/p4c#5996 keep all samples in one directory.
   set(core_dir "${P4C_TEST_DIR}/p4_16_samples")
   set(v1model_dir "${core_dir}")
+  set(v1model_suffix "-bmv2")
   set(dpdk_pna_dir "${core_dir}")
   set(validation_dirs "${core_dir}")
 endif()
@@ -208,19 +210,19 @@ set(
   # Union validity mismatches. STF confirms field-write/extraction
   # defects; BMv2's invalidation behavior masks the copy/retained-type defects.
   # CopyStructures expands union copies; FlattenHeaderUnion retains union stacks.
-  ${v1model_dir}/header-union-stack-copy-bmv2.p4
+  ${v1model_dir}/header-union-stack-copy${v1model_suffix}.p4
   ${core_dir}/invalid-hdr-warnings5.p4
   ${core_dir}/invalid-hdr-warnings6.p4
   ${core_dir}/invalid-union.p4
-  ${v1model_dir}/issue561-4-bmv2.p4
-  ${v1model_dir}/issue561-5-bmv2.p4
-  ${v1model_dir}/issue561-6-bmv2.p4
+  ${v1model_dir}/issue561-4${v1model_suffix}.p4
+  ${v1model_dir}/issue561-5${v1model_suffix}.p4
+  ${v1model_dir}/issue561-6${v1model_suffix}.p4
   ${dpdk_pna_dir}/pna-dpdk-header-union-stack.p4
   ${dpdk_pna_dir}/pna-dpdk-header-union-stack1.p4
   ${dpdk_pna_dir}/pna-dpdk-header-union-stack2.p4
   ${dpdk_pna_dir}/pna-dpdk-invalid-hdr-warnings5.p4
   ${dpdk_pna_dir}/pna-dpdk-invalid-hdr-warnings6.p4
-  ${v1model_dir}/union4-bmv2.p4
+  ${v1model_dir}/union4${v1model_suffix}.p4
 )
 
 # CTest's WILL_FAIL does not invert a timeout. Keep these out of registration
@@ -232,7 +234,7 @@ set(
   ${core_dir}/forloop4.p4
   # Z3 comparison: both summaries are built; equality stalls between
   # FrontEnd_26_TableKeyNames and FrontEnd_27_PassRepeated.
-  ${v1model_dir}/issue561-bmv2.p4
+  ${v1model_dir}/issue561${v1model_suffix}.p4
   # Z3 comparison: symbolic popcount stalls between FrontEnd_35_MoveDeclarations
   # and FrontEnd_47_RemoveReturns, after summaries are built in under a second.
   ${core_dir}/forloop2.p4
