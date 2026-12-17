@@ -148,67 +148,79 @@ set(VALIDATION_DRIVER "${CMAKE_CURRENT_SOURCE_DIR}/tools/run_validation_test.py"
 
 ################# P4C TESTS #################
 
-# Select P4-16 inputs directly; output/ also contains P4 files.
-set(validation_dirs core)
-if(ENABLE_BMV2)
-  list(APPEND validation_dirs bmv2/v1model bmv2/psa bmv2/pna)
-endif()
-if(ENABLE_DPDK)
-  list(APPEND validation_dirs dpdk/psa dpdk/pna)
-endif()
-if(ENABLE_BMV2 OR ENABLE_DPDK)
-  list(APPEND validation_dirs shared/psa shared/pna)
-endif()
-if(ENABLE_EBPF)
-  list(APPEND validation_dirs ebpf/classic ebpf/xdp)
-endif()
-if(ENABLE_P4TC)
-  list(APPEND validation_dirs tc)
-endif()
-if(ENABLE_UBPF)
-  list(APPEND validation_dirs ubpf)
+if(IS_DIRECTORY "${P4C_TEST_DIR}/core")
+  set(core_dir "${P4C_TEST_DIR}/core")
+  set(v1model_dir "${P4C_TEST_DIR}/bmv2/v1model")
+  set(dpdk_pna_dir "${P4C_TEST_DIR}/dpdk/pna")
+
+  # Select P4-16 inputs directly. Recursive globs would include references and errors.
+  set(validation_dirs "${core_dir}")
+  if(ENABLE_BMV2)
+    list(APPEND validation_dirs "${v1model_dir}" "${P4C_TEST_DIR}/bmv2/psa" "${P4C_TEST_DIR}/bmv2/pna")
+  endif()
+  if(ENABLE_DPDK)
+    list(APPEND validation_dirs "${P4C_TEST_DIR}/dpdk/psa" "${dpdk_pna_dir}")
+  endif()
+  if(ENABLE_BMV2 OR ENABLE_DPDK)
+    list(APPEND validation_dirs "${P4C_TEST_DIR}/shared/psa" "${P4C_TEST_DIR}/shared/pna")
+  endif()
+  if(ENABLE_EBPF)
+    list(APPEND validation_dirs "${P4C_TEST_DIR}/ebpf/classic" "${P4C_TEST_DIR}/ebpf/xdp")
+  endif()
+  if(ENABLE_P4TC)
+    list(APPEND validation_dirs "${P4C_TEST_DIR}/tc")
+  endif()
+  if(ENABLE_UBPF)
+    list(APPEND validation_dirs "${P4C_TEST_DIR}/ubpf")
+  endif()
+else()
+  # P4C revisions before p4lang/p4c#5996 keep all samples in one directory.
+  set(core_dir "${P4C_TEST_DIR}/p4_16_samples")
+  set(v1model_dir "${core_dir}")
+  set(dpdk_pna_dir "${core_dir}")
+  set(validation_dirs "${core_dir}")
 endif()
 
 foreach(dir IN LISTS validation_dirs)
-  file(GLOB inputs "${P4C_TEST_DIR}/${dir}/*.p4")
+  file(GLOB inputs "${dir}/*.p4")
   list(APPEND P4C_VALIDATION_TESTS ${inputs})
 endforeach()
-if(ENABLE_BMV2)
-  list(APPEND P4C_VALIDATION_TESTS "${P4C_TEST_DIR}/bmv2/v1model/fabric_20190420/fabric.p4")
+if(NOT P4C_VALIDATION_TESTS)
+  message(FATAL_ERROR "No P4C validation inputs found under ${P4C_TEST_DIR}")
 endif()
 
 set(
   P4C_VALIDATION_XFAIL_TESTS
   # Loop exceeds the supported interpretation limit.
-  ${P4C_TEST_DIR}/core/forloop13.p4
+  ${core_dir}/forloop13.p4
   # SimplifyDefUse removes an assignment observable after extraction rejects.
-  ${P4C_TEST_DIR}/core/invalid-hdr-warnings4.p4
+  ${core_dir}/invalid-hdr-warnings4.p4
   # SideEffectOrdering moves lookahead before a rejecting stack.next argument.
-  ${P4C_TEST_DIR}/core/issue2090.p4
-  ${P4C_TEST_DIR}/core/spec-ex19.p4
+  ${core_dir}/issue2090.p4
+  ${core_dir}/spec-ex19.p4
   # ParsersUnroll changes a short extraction's error at an explicit stack index.
   # See tests/violated/parser_index_short_packet (not a fallback-limit failure).
-  ${P4C_TEST_DIR}/core/parser-unroll-test1.p4
+  ${core_dir}/parser-unroll-test1.p4
   # FlattenHeaderUnion leaves a sibling valid when setInvalid() clears the
   # union in the ingress control (1) or parser (2).
-  ${P4C_TEST_DIR}/bmv2/v1model/bmv2_invalid_hu_1.p4
-  ${P4C_TEST_DIR}/bmv2/v1model/bmv2_invalid_hu_2.p4
+  ${v1model_dir}/bmv2_invalid_hu_1.p4
+  ${v1model_dir}/bmv2_invalid_hu_2.p4
   # Union validity mismatches. STF confirms field-write/extraction
   # defects; BMv2's invalidation behavior masks the copy/retained-type defects.
   # CopyStructures expands union copies; FlattenHeaderUnion retains union stacks.
-  ${P4C_TEST_DIR}/bmv2/v1model/header-union-stack-copy-bmv2.p4
-  ${P4C_TEST_DIR}/core/invalid-hdr-warnings5.p4
-  ${P4C_TEST_DIR}/core/invalid-hdr-warnings6.p4
-  ${P4C_TEST_DIR}/core/invalid-union.p4
-  ${P4C_TEST_DIR}/bmv2/v1model/issue561-4-bmv2.p4
-  ${P4C_TEST_DIR}/bmv2/v1model/issue561-5-bmv2.p4
-  ${P4C_TEST_DIR}/bmv2/v1model/issue561-6-bmv2.p4
-  ${P4C_TEST_DIR}/dpdk/pna/pna-dpdk-header-union-stack.p4
-  ${P4C_TEST_DIR}/dpdk/pna/pna-dpdk-header-union-stack1.p4
-  ${P4C_TEST_DIR}/dpdk/pna/pna-dpdk-header-union-stack2.p4
-  ${P4C_TEST_DIR}/dpdk/pna/pna-dpdk-invalid-hdr-warnings5.p4
-  ${P4C_TEST_DIR}/dpdk/pna/pna-dpdk-invalid-hdr-warnings6.p4
-  ${P4C_TEST_DIR}/bmv2/v1model/union4-bmv2.p4
+  ${v1model_dir}/header-union-stack-copy-bmv2.p4
+  ${core_dir}/invalid-hdr-warnings5.p4
+  ${core_dir}/invalid-hdr-warnings6.p4
+  ${core_dir}/invalid-union.p4
+  ${v1model_dir}/issue561-4-bmv2.p4
+  ${v1model_dir}/issue561-5-bmv2.p4
+  ${v1model_dir}/issue561-6-bmv2.p4
+  ${dpdk_pna_dir}/pna-dpdk-header-union-stack.p4
+  ${dpdk_pna_dir}/pna-dpdk-header-union-stack1.p4
+  ${dpdk_pna_dir}/pna-dpdk-header-union-stack2.p4
+  ${dpdk_pna_dir}/pna-dpdk-invalid-hdr-warnings5.p4
+  ${dpdk_pna_dir}/pna-dpdk-invalid-hdr-warnings6.p4
+  ${v1model_dir}/union4-bmv2.p4
 )
 
 # CTest's WILL_FAIL does not invert a timeout. Keep these out of registration
@@ -216,16 +228,14 @@ set(
 set(
   P4C_VALIDATION_TIMEOUT_TESTS
   # Interpreter: repeated nested control-loop unfolding consumes the time budget.
-  ${P4C_TEST_DIR}/core/forloop3.p4
-  ${P4C_TEST_DIR}/core/forloop4.p4
-  # Interpreter: symbolic evaluation of the large pipeline has not reached comparison.
-  ${P4C_TEST_DIR}/bmv2/v1model/fabric_20190420/fabric.p4
+  ${core_dir}/forloop3.p4
+  ${core_dir}/forloop4.p4
   # Z3 comparison: both summaries are built; equality stalls between
   # FrontEnd_26_TableKeyNames and FrontEnd_27_PassRepeated.
-  ${P4C_TEST_DIR}/bmv2/v1model/issue561-bmv2.p4
+  ${v1model_dir}/issue561-bmv2.p4
   # Z3 comparison: symbolic popcount stalls between FrontEnd_35_MoveDeclarations
   # and FrontEnd_47_RemoveReturns, after summaries are built in under a second.
-  ${P4C_TEST_DIR}/core/forloop2.p4
+  ${core_dir}/forloop2.p4
 )
 list(REMOVE_ITEM P4C_VALIDATION_TESTS ${P4C_VALIDATION_TIMEOUT_TESTS})
 
@@ -234,10 +244,10 @@ set(
   SKIPPED_TESTS
   # Overloaded controls/packages and optional parameters on implemented controls
   # are outside the P4 specification's rules for these constructs.
-  ${P4C_TEST_DIR}/core/issue1334.p4
-  ${P4C_TEST_DIR}/core/issue3051.p4
+  ${core_dir}/issue1334.p4
+  ${core_dir}/issue3051.p4
   # A changing counter and modular conditional update exceed the iteration limit.
-  ${P4C_TEST_DIR}/core/forloop10.p4
+  ${core_dir}/forloop10.p4
 )
 
 if(SKIPPED_TESTS)
