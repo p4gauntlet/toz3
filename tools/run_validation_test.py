@@ -23,6 +23,7 @@
    5. Evaluates the output with the expected result from the .stf file
 """
 
+import os
 import sys
 import warnings
 import tempfile
@@ -172,4 +173,10 @@ if __name__ == '__main__':
     argv = argv[1:]
     # Run the test with the extracted options and modified argv
     result = run_test(options, argv)
+    policy = os.environ.get("TOZ3_XFAIL")
+    if result == util.EXIT_SUCCESS and policy:
+        print("XPASS: %s" % options.p4_file)
+        # CTest inverts the exit status for tests with WILL_FAIL.
+        if policy == "allow":
+            result = util.EXIT_FAILURE
     sys.exit(result)

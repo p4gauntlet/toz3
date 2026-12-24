@@ -52,4 +52,8 @@ jobs:
       - name: Test toz3 with strict validation
         run: |
           cd $GITHUB_WORKSPACE/../p4c/build
-          ctest -j4 -R toz3-validate --output-on-failure --schedule-random
+          ctest -j4 -R toz3-validate --output-on-failure --schedule-random \
+            --output-junit "$GITHUB_WORKSPACE/validation.xml" --test-output-truncation middle
+      - name: Summarize validation
+        if: ${{ !cancelled() && hashFiles('validation.xml') != '' }}
+        run: python3 tools/validation_summary.py validation.xml >> "$GITHUB_STEP_SUMMARY"

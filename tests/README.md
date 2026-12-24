@@ -18,7 +18,9 @@ A disagreement between two compiler snapshots can indicate a compiler defect, an
 
 A regression that detects a known semantic difference is a successful test. The `violated` driver requires the comparator to return a violation for each transformed program; it does not expect the two programs to agree.
 
-An XFAIL has a different meaning: the test currently cannot meet its intended expectation. For example, a compiler sample that should validate may fail because of a known compiler defect. We record such cases individually rather than excluding an entire compiler pass. An unexpected success then fails CTest and prompts us to revisit the expectation.
+An XFAIL has a different meaning: the test currently cannot meet its intended expectation. For example, a compiler sample that should validate may fail because of a known compiler defect. We record such cases individually rather than excluding an entire compiler pass. By default, an unexpected success fails CTest and prompts us to revisit the expectation.
+
+Set `-DVALIDATION_ALLOW_XPASS=ON` to let CTest accept unexpected successes for P4C samples marked XFAIL. Run `ctest -V -R '^toz3-validate-p4c/' -L XFAIL` to see which samples report `XPASS`. The option leaves the other suites and `VALIDATION_IGNORE_CRASHES` unchanged.
 
 The registrations and explanations live in [CMakeLists.txt](../CMakeLists.txt). `P4C_VALIDATION_XFAIL_TESTS` records sample failures, while the violation and undefined-value groups have their own expectations. The [reproducer index](https://github.com/p4gauntlet/gauntlet/blob/master/bugs/README.md#p4c-semantic-bugs) lists the underlying cases and filed reports.
 
