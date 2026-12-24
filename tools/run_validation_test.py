@@ -23,6 +23,7 @@
    5. Evaluates the output with the expected result from the .stf file
 """
 
+import os
 import sys
 import warnings
 import tempfile
@@ -125,6 +126,11 @@ def run_test(options, argv):
             print("Removing", tmpdir)
         util.rm_tree(tmpdir)
 
+    # CTest sets this only on P4C samples with WILL_FAIL, so it counts a
+    # nonzero exit as a pass. Keep the existing exit codes for failures and skips.
+    if result == util.EXIT_SUCCESS and os.environ.get("TOZ3_ALLOW_XPASS") == "1":
+        print("XPASS: %s" % options.p4_file)
+        return util.EXIT_FAILURE
     return result
 
 

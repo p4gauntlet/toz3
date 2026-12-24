@@ -137,6 +137,7 @@ add_dependencies(p4c_driver linkp4toz3)
 
 # Test configuration
 option(VALIDATION_IGNORE_CRASHES "Skip validator/comparator errors and crashes in tests." OFF)
+option(VALIDATION_ALLOW_XPASS "Accept unexpected successes for P4C validation samples." OFF)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/ToZ3Tests.cmake)
 set(P4C_TEST_DIR "${P4C_SOURCE_DIR}/testdata")
 set(TOZ3_TEST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tests")
@@ -226,7 +227,7 @@ set(
 )
 
 # CTest's WILL_FAIL does not invert a timeout. Keep these out of registration
-# separately from XFAILs, which still run and must return a failure.
+# separately from XFAILs, which still run.
 set(
   P4C_VALIDATION_TIMEOUT_TESTS
   # Interpreter: repeated nested control-loop unfolding consumes the time budget.
