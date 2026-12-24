@@ -126,11 +126,6 @@ def run_test(options, argv):
             print("Removing", tmpdir)
         util.rm_tree(tmpdir)
 
-    # CTest sets this only on P4C samples with WILL_FAIL, so it counts a
-    # nonzero exit as a pass. Keep the existing exit codes for failures and skips.
-    if result == util.EXIT_SUCCESS and os.environ.get("TOZ3_ALLOW_XPASS") == "1":
-        print("XPASS: %s" % options.p4_file)
-        return util.EXIT_FAILURE
     return result
 
 
@@ -178,4 +173,10 @@ if __name__ == '__main__':
     argv = argv[1:]
     # Run the test with the extracted options and modified argv
     result = run_test(options, argv)
+    policy = os.environ.get("TOZ3_XFAIL")
+    if result == util.EXIT_SUCCESS and policy:
+        print("XPASS: %s" % options.p4_file)
+        # CTest inverts the exit status for tests with WILL_FAIL.
+        if policy == "allow":
+            result = util.EXIT_FAILURE
     sys.exit(result)
