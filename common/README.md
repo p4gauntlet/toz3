@@ -114,7 +114,9 @@ For ordinary loops, we use exact arithmetic summaries for supported additive pat
 
 The parser uses a worklist. Forward paths merge before executing a common continuation, and back edges schedule another unfolding round. When every cycle consumes a finite header-stack slot and no operation can restore that capacity, remaining stack capacity provides a progress measure. This is a ranking-function argument that justifies an unfolding bound. An extraction somewhere in a cyclic component is insufficient if another cycle can bypass it.
 
-Without such a proof, we use a bounded execution model. Paths that exceed the fallback budget reject with `ParserTimeout`, preserve their state, and produce a warning. Proven stack bounds are not truncated by this fallback. Thus, a proved bound covers the modeled parser's executions, while the fallback checks behavior under a specified execution budget. The paper's finiteness argument should not be read as a claim that the current interpreter constructs exact, unbounded summaries for arbitrary cycles.
+Without a stack bound, the interpreter normally stops after eight rounds. At that point, if just one state remains, it checks for a self-loop that increments or decrements a concrete unsigned counter by one and exits on a constant key. The body may also advance the packet by a constant number of bits. If the counter reaches the key without wrapping within 64 total rounds, the interpreter runs the remaining iterations. Executing each iteration preserves short-packet errors and the cursor at rejection.
+
+Paths that exceed the budget reject with `ParserTimeout`, preserve their state, and produce a warning. Proven stack bounds are independent of these limits.
 
 ## Interpreting programs before and after lowering
 

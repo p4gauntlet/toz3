@@ -1,6 +1,7 @@
 #include <z3++.h>
 
 #include <algorithm>
+#include <bit>
 #include <cstdio>
 #include <list>
 #include <map>
@@ -173,6 +174,7 @@ std::vector<std::pair<z3::expr, cstring>> gather_select_conds(Z3Visitor *visitor
 namespace {
 
 constexpr unsigned MAX_UNPROVEN_PARSER_ROUNDS = 8;
+constexpr unsigned MAX_COUNTER_PARSER_ROUNDS = 64;
 constexpr unsigned PARSER_REACHABILITY_WORK_LIMIT = 100000;
 
 std::vector<cstring> parser_successors(const IR::ParserState *state) {
@@ -560,6 +562,96 @@ struct ParserJob {
 };
 using ParserJobs = std::map<unsigned, ParserJob>;
 
+enum class CounterStep { Increment, Decrement };
+
+// A direct update by one makes the distance to the exit key a bound. Reject
+// other writes, including calls that could change the counter through copy-out.
+std::optional<CounterStep> counterStep(const IR::ParserState *loop, cstring name,
+                                       const ParserStackProgress &effects) {
+    const auto isCounter = [name](const IR::Expression *expr) {
+        const auto *path = expr->to<IR::PathExpression>();
+        return path != nullptr && !path->path->absolute && path->path->name == name;
+    };
+    std::optional<CounterStep> direction;
+    for (const auto *component : loop->components) {
+        if (const auto *statement = component->to<IR::MethodCallStatement>()) {
+            const auto *call = statement->methodCall;
+            const auto *method = effects.packet_method(call);
+            if (method != nullptr && method->member == "advance" && call->arguments->size() == 1 &&
+                call->arguments->at(0)->expression->is<IR::Constant>()) {
+                continue;
+            }
+        }
+        const auto *update = component->to<IR::BaseAssignmentStatement>();
+        if (direction || update == nullptr || !isCounter(update->left)) {
+            return std::nullopt;
+        }
+        const auto *step = update->right;
+        if (update->is<IR::AddAssign>() || update->is<IR::SubAssign>()) {
+            direction =
+                update->is<IR::AddAssign>() ? CounterStep::Increment : CounterStep::Decrement;
+        } else if (update->is<IR::AssignmentStatement>() &&
+                   (step->is<IR::Add>() || step->is<IR::Sub>())) {
+            const auto *operation = step->checkedTo<IR::Operation_Binary>();
+            if (!isCounter(operation->left)) {
+                return std::nullopt;
+            }
+            direction = step->is<IR::Add>() ? CounterStep::Increment : CounterStep::Decrement;
+            step = operation->right;
+        } else {
+            return std::nullopt;
+        }
+        const auto *constant = step->to<IR::Constant>();
+        if (constant == nullptr || constant->value != 1) {
+            return std::nullopt;
+        }
+    }
+    return direction;
+}
+
+unsigned counterBudget(P4State *state, const ParserJob &job) {
+    const auto *loop = state->get_static_decl(job.name)->get_decl()->checkedTo<IR::ParserState>();
+    const auto *select = loop->selectExpression == nullptr
+                             ? nullptr
+                             : loop->selectExpression->to<IR::SelectExpression>();
+    if (select == nullptr || select->select->size() != 1 || select->selectCases.size() != 2) {
+        return MAX_UNPROVEN_PARSER_ROUNDS;
+    }
+    const auto *counter = select->select->components.front()->to<IR::PathExpression>();
+    const auto *exit = select->selectCases.front();
+    const auto *repeat = select->selectCases.back();
+    const auto *key = exit->keyset->to<IR::Constant>();
+    if (counter == nullptr || counter->path->absolute || key == nullptr || !key->fitsUint() ||
+        (exit->state->path->name != IR::ParserState::accept &&
+         exit->state->path->name != IR::ParserState::reject) ||
+        !repeat->keyset->is<IR::DefaultExpression>() || repeat->state->path->name != job.name) {
+        return MAX_UNPROVEN_PARSER_ROUNDS;
+    }
+    const auto name = counter->path->name.name;
+    const auto entry = job.variables.find(name);
+    const auto *value =
+        entry != job.variables.end() ? entry->second.first->to<Z3Bitvector>() : nullptr;
+    const auto *bits = value != nullptr ? value->get_p4_type()->to<IR::Type_Bits>() : nullptr;
+    if (bits == nullptr || bits->isSigned ||
+        bits->size < static_cast<int>(std::bit_width(key->asUnsigned()))) {
+        return MAX_UNPROVEN_PARSER_ROUNDS;
+    }
+    const auto current = value->get_val()->simplify();
+    unsigned count = 0;
+    if (!current.is_numeral() || !current.is_numeral_u(count)) {
+        return MAX_UNPROVEN_PARSER_ROUNDS;
+    }
+    const auto direction = counterStep(loop, name, ParserStackProgress(state));
+    const auto target = key->asUnsigned();
+    if (!direction || (direction == CounterStep::Increment ? count >= target : count <= target)) {
+        return MAX_UNPROVEN_PARSER_ROUNDS;
+    }
+    const auto remaining = direction == CounterStep::Increment ? target - count : count - target;
+    return remaining <= MAX_COUNTER_PARSER_ROUNDS - MAX_UNPROVEN_PARSER_ROUNDS
+               ? MAX_UNPROVEN_PARSER_ROUNDS + remaining
+               : MAX_UNPROVEN_PARSER_ROUNDS;
+}
+
 void enqueueParserTransition(P4State *state, cstring target,
                              const std::map<cstring, unsigned> &ranks, unsigned currentRank,
                              ParserJobs *current, ParserJobs *next) {
@@ -627,6 +719,7 @@ void Z3Visitor::run_parser(cstring start) {
         enqueueParserTransition(state, target, ranks, current_rank, &current, &next);
     };
     const auto initial_returns = state->get_return_states().size();
+    unsigned budget = MAX_UNPROVEN_PARSER_ROUNDS;
     try {
         for (unsigned depth = 0; !current.empty(); ++depth) {
             if (stack_bound && depth >= *stack_bound) {
@@ -636,13 +729,17 @@ void Z3Visitor::run_parser(cstring start) {
                 dischargeParserJobs(&reachability, current);
                 break;
             }
-            const bool timed_out = !stack_bound && depth >= MAX_UNPROVEN_PARSER_ROUNDS;
+            // Only inspect a counter if the normal budget would truncate a single
+            // remaining state. Other parsers need no extra traversal or solver query.
+            if (!stack_bound && depth == MAX_UNPROVEN_PARSER_ROUNDS && current.size() == 1) {
+                budget = counterBudget(state, current.begin()->second);
+            }
+            const bool timed_out = !stack_bound && depth >= budget;
             if (timed_out) {
                 warning(
                     "%1%: parser cycle has no proven stack-progress bound; stopping after %2% "
                     "unfolding rounds and modeling remaining paths as error.ParserTimeout.",
-                    state->get_static_decl(current.begin()->second.name)->get_decl(),
-                    MAX_UNPROVEN_PARSER_ROUNDS);
+                    state->get_static_decl(current.begin()->second.name)->get_decl(), budget);
             }
             for (const auto &job : current) {
                 current_rank = job.first;

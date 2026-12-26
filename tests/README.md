@@ -30,7 +30,7 @@ Timeouts are separate from expected semantic failures. CTest's `WILL_FAIL` does 
 
 Compiler integration tests use the validator's default checkpoint-first strategy. A checkpoint mismatch triggers detailed comparison of the compiler passes. This provides broad coverage at lower cost, but a passing run can miss an intermediate change that a later pass reverses. See the [validation guide](../validate/README.md) for the distinction between checkpoint checking and `--all-passes`.
 
-Tests also inherit the interpreter's execution model. Parser cycles without a proven stack-progress bound use an eight-round fallback budget; remaining paths reject with `ParserTimeout` and a warning. Proven stack bounds are not truncated by that budget. General loops use exact summaries where supported and otherwise have a 1,000-iteration interpretation limit. Exceeding that limit is an unsupported-feature error, not a successful equivalence check.
+Tests also inherit the interpreter's execution model. Parser cycles without a proven stack-progress bound use an eight-round fallback budget. The interpreter can extend this to 64 rounds for a [simple counter loop](../common/README.md#obtaining-finite-summaries-for-cycles). Remaining paths reject with `ParserTimeout` and a warning. Proven stack bounds are independent of that budget. General loops use exact summaries where supported and otherwise have a 1,000-iteration interpretation limit. Exceeding that limit is an unsupported-feature error, not a successful equivalence check.
 
 These limits matter when interpreting a passing result. We test equality under the model actually constructed, including its environment abstractions and execution bounds. The [interpreter guide](../common/README.md) explains those choices.
 
