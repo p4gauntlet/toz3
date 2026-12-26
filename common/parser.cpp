@@ -684,7 +684,8 @@ void Z3Visitor::run_parser(cstring start) {
                 // Require a strictly decreasing distance that fits the remaining
                 // budget. The interpreter still evaluates every transition.
                 if (previousState == job.name && previousDistance && distance &&
-                    *distance < *previousDistance && *distance <= MAX_COUNTER_PARSER_ROUNDS - depth) {
+                    *distance < *previousDistance &&
+                    *distance <= MAX_COUNTER_PARSER_ROUNDS - depth) {
                     timed_out = false;
                 }
                 previousState = job.name;
