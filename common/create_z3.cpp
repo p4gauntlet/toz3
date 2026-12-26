@@ -112,7 +112,7 @@ std::vector<std::pair<cstring, z3::expr>> evaluateArchitectureArgument(
     }
     const auto *params = resolved_type->checkedTo<IR::IApply>()->getApplyParameters();
     const auto fun_call = ctrl_instance->get_function(mangle_name("apply"_cs, params->size()));
-    state->push_scope();
+    state->push_block_scope();
     auto param_names = initializeParser(state, resolved_type, params, param_name);
     IR::Vector<IR::Argument> synthesized_args;
     for (const auto *param : *params) {
@@ -144,6 +144,7 @@ std::vector<std::pair<cstring, z3::expr>> evaluateArchitectureArgument(
     state->merge_exit_states();
 
     // COLLECT
+    param_names.push_back("$extern_history"_cs);
     auto state_vars = collectOutputs(state, param_names);
 
     const auto termination = state->get_termination_condition().simplify();

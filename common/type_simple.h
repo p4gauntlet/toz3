@@ -50,6 +50,12 @@ class ValContainer : public ICastable {
  public:
     explicit ValContainer(const z3::expr &val) : val(val) {}
     const z3::expr *get_val() const { return &val; }
+    void bind_extern(cstring name, const z3::expr &history) {
+        // bit<0> has only one possible value.
+        if (!val.is_numeral()) {
+            val = val.ctx().function(name.c_str(), history.get_sort(), val.get_sort())(history);
+        }
+    }
 };
 
 class NumericVal : public P4Z3Instance, public ValContainer {

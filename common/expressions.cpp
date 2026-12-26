@@ -205,6 +205,14 @@ FunOrMethod resolve_var_or_decl_parent(P4State *state, const MemberStruct &membe
             selected = method;
         }
         BUG_CHECK(selected, "No matching extern method %s", name);
+        if (type->name == "packet_out" && selected->name == "emit" && arguments.size() == 1) {
+            // Lowering a single aggregate emit can produce several individual emits.
+            // Evaluate the input, but leave packet serialization outside the model.
+            return [state](EvaluationContext *visitor, const IR::Vector<IR::Argument> *args) {
+                visitor->evaluate(args->front()->expression);
+                state->set_expr_result(allocate_instance<VoidResult>(state));
+            };
+        }
         return selected;
     }
     auto member_identifier = mangle_name(*name, arguments.size());
@@ -257,8 +265,7 @@ P4Z3Instance *exec_function(Z3Visitor *visitor, const IR::Function *f) {
 
 P4Z3Instance *exec_method(Z3Visitor *visitor, const IR::Method *m, bool packet_in) {
     auto *state = visitor->get_state();
-    packet_in = packet_in && (state->find_var("$packet_id"_cs) != nullptr);
-    if (packet_in) {
+    if (packet_in && state->find_var("$packet_id"_cs) != nullptr) {
         return execute_packet_method(visitor, m);
     }
     if (m->name == "verify" && (state->find_var("$parser_error"_cs) != nullptr)) {
@@ -271,32 +278,45 @@ P4Z3Instance *exec_method(Z3Visitor *visitor, const IR::Method *m, bool packet_i
         visitor->reject_parser(!*condition->get_val(), *error->get_val());
         return allocate_instance<VoidResult>(state);
     }
-    auto method_name = infer_name(m, m->name.name);
+    const auto method_name = infer_name(m, m->name.name);
     const auto *method_type = state->resolve_type(m->type->returnType);
-    // TODO: Different types of arguments and multiple calls
-    for (const auto *param : *m->getParameters()) {
-        cstring param_name = param->name.name;
-        cstring merged_param_name = method_name + "_" + param_name;
-        if (param->direction == IR::Direction::Out || param->direction == IR::Direction::InOut) {
-            auto *instance = state->gen_instance(merged_param_name, param->type, 0);
-            // TODO: Clean up, this should not be necessary
-            if (auto *si = instance->to_mut<StructBase>()) {
-                si->propagate_validity(nullptr);
-                si->bind(nullptr, 0);
+    const auto prefix = "$extern." + method_name;
+    const bool pure =
+        m->hasAnnotation(IR::Annotation::pureAnnotation) || m->name == "static_assert";
+    const auto history = pure ? state->get_z3_ctx()->bv_val(0, INT_WIDTH)
+                              : *state->get_var<Z3Bitvector>("$extern_history"_cs)->get_val();
+    if (!pure && !m->hasAnnotation(IR::Annotation::noSideEffectsAnnotation)) {
+        // Each effect extends the history once, even when its result is discarded.
+        // Z3 shares the incoming term between the new history and all results.
+        const auto next = history.ctx().function((prefix + ".step").c_str(), history.get_sort(),
+                                                 history.get_sort())(history);
+        state->update_var("$extern_history"_cs,
+                          allocate_instance<Z3Bitvector>(state, state, &P4_STD_BIT_TYPE, next));
+    }
+    const auto result = [&](cstring name, const IR::Type *type) {
+        auto *instance = state->gen_instance(name, type);
+        if (auto *scalar = instance->to_mut<ValContainer>()) {
+            if (!pure) {
+                scalar->bind_extern(name, history);
             }
-            // Sometimes the parameter does not exist because of optional
-            if (state->find_var(param_name) != nullptr) {
-                state->update_var(param_name, instance);
+        } else if (auto *aggregate = instance->to_mut<StructBase>()) {
+            if (pure) {
+                aggregate->propagate_validity(nullptr);
+                aggregate->bind(nullptr, 0);
+            } else {
+                aggregate->bind_extern(history);
             }
         }
+        return instance;
+    };
+    for (const auto *param : *m->getParameters()) {
+        const auto name = param->name.name;
+        if ((param->direction == IR::Direction::Out || param->direction == IR::Direction::InOut) &&
+            state->get_current_scope().has_var(name)) {
+            state->update_var(name, result(prefix + ".out." + name, param->type));
+        }
     }
-    auto *return_instance = state->gen_instance(method_name, method_type, 0);
-    // TODO: Clean up, this should not be necessary
-    if (auto *si = return_instance->to_mut<StructBase>()) {
-        si->propagate_validity(nullptr);
-        si->bind(nullptr, 0);
-    }
-    return return_instance;
+    return result(prefix + ".return", method_type);
 }
 
 P4Z3Instance *exec_action(Z3Visitor *visitor, const IR::P4Action *a) {

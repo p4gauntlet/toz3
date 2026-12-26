@@ -561,6 +561,16 @@ void P4State::push_scope() { scopes.push_back(P4Scope()); }
 
 void P4State::pop_scope() { scopes.pop_back(); }
 
+void P4State::push_block_scope() {
+    push_scope();
+    // Keep the history in the symbolic store so that branches, parser jobs,
+    // returns and exits snapshot and merge it along with the other variables.
+    declare_var(
+        "$extern_history"_cs,
+        allocate_instance<Z3Bitvector>(this, this, &P4_STD_BIT_TYPE, ctx->bv_val(0, INT_WIDTH)),
+        &P4_STD_BIT_TYPE);
+}
+
 void P4State::add_type(cstring type_name, const IR::Type *t) {
     if (check_for_type(type_name) != nullptr) {
         warning("Type %s shadows existing type in target scope.", type_name);

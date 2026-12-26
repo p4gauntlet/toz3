@@ -110,6 +110,7 @@ class P4State {
         return scope.get_copy_out_args();
     }
     /****** SCOPES AND STATES ******/
+    void push_block_scope();
     void push_scope();
     void pop_scope();
     void restore_state(const ProgState &set_scopes) { scopes = set_scopes; }
