@@ -371,7 +371,8 @@ void specializeArguments(P4State *state, const IR::TypeParameters &type_params,
 P4State::BoundArguments P4State::merge_args_with_params(EvaluationContext *visitor,
                                                         const IR::Vector<IR::Argument> &args,
                                                         const IR::ParameterList &params,
-                                                        const IR::TypeParameters &type_params) {
+                                                        const IR::TypeParameters &type_params,
+                                                        cstring instance_path) {
     BoundArguments result;
     ArgumentInputs inputs;
     std::vector<TypeConstraint> constraints;
@@ -395,6 +396,13 @@ P4State::BoundArguments P4State::merge_args_with_params(EvaluationContext *visit
         const auto *arg_result = evaluateArgument(this, visitor, param, arg_expr, &result.copy_out);
         if (has_exited()) {
             return result;
+        }
+        // A constructor argument creates a new extern at the parameter's path.
+        // Passing an existing handle preserves its identity.
+        if (instance_path && arg_expr->is<IR::ConstructorCallExpression>() &&
+            arg_result->is<ExternInstance>()) {
+            arg_result =
+                gen_instance(instance_path + "." + param->name.name, arg_result->get_p4_type());
         }
         // Later arguments may mutate this value. Save it before inference/casting.
         inputs.emplace_back(param,
@@ -521,7 +529,7 @@ P4Z3Instance *P4State::gen_instance(cstring name, const IR::Type *type, uint64_t
     } else if (const auto *t = type->to<IR::Type_Tuple>()) {
         instance = allocate_instance<TupleInstance>(this, this, t, name, id);
     } else if (const auto *t = type->to<IR::Type_Extern>()) {
-        instance = allocate_instance<ExternInstance>(this, this, t);
+        instance = allocate_instance<ExternInstance>(this, t, ctx->string_val(name.c_str()));
     } else if (type->is<IR::Type_Void>()) {
         instance = allocate_instance<VoidResult>(this);
     } else if (type->is<IR::Type_InfInt>()) {
@@ -560,6 +568,66 @@ void P4State::pop_lexical_scope() {
 void P4State::push_scope() { scopes.push_back(P4Scope()); }
 
 void P4State::pop_scope() { scopes.pop_back(); }
+
+void P4State::set_instance_path(cstring path, cstring type) {
+    if (!path) {
+        // A direct call, C.apply(...), implicitly constructs C in the caller.
+        cstring parent = "$block"_cs;
+        for (const auto &scope : Util::iterator_range(scopes).reverse()) {
+            if (scope.instance_path) {
+                parent = scope.instance_path;
+                break;
+            }
+        }
+        path = parent + "." + type;
+    }
+    get_mut_current_scope()->instance_path = path;
+    get_mut_current_scope()->instance_type = type;
+}
+
+cstring P4State::instance_name(const IR::Declaration_Instance *decl) const {
+    // P4C preserves the instance path in @name when inlining a control.
+    // ToZ3 also reads checkpoints before the annotation parser has run.
+    const auto *anno = decl->getAnnotation(IR::Annotation::nameAnnotation);
+    auto name = anno && anno->needsParsing() && anno->getUnparsed().size() == 1
+                    ? anno->getUnparsed().at(0)->text
+                    : decl->externalName();
+    if (name.startsWith(".")) {
+        return name.substr(1);
+    }
+    if (scopes.empty() || !get_current_scope().instance_path) {
+        return name;
+    }
+    const auto &scope = get_current_scope();
+    // HierarchicalNames qualifies local names with the enclosing type. Use
+    // the instance path instead, since specialization can rename that type.
+    const auto prefix = scope.instance_type + ".";
+    if (name.startsWith(prefix)) {
+        name = name.substr(prefix.size());
+    }
+    return scope.instance_path + "." + name;
+}
+
+z3::expr P4State::extern_history() const {
+    return *get_var<Z3Bitvector>("$extern_history"_cs)->get_val();
+}
+
+void P4State::set_extern_history(const z3::expr &history) {
+    update_var("$extern_history"_cs,
+               allocate_instance<Z3Bitvector>(this, this, &P4_STD_BIT_TYPE, history));
+}
+
+void P4State::push_block_scope() {
+    push_scope();
+    // Keep the history in the symbolic store so that branches, parser jobs,
+    // returns and exits snapshot and merge it along with the other variables.
+    for (const auto name : {"$extern_history"_cs, "$extern_calls"_cs}) {
+        declare_var(
+            name,
+            allocate_instance<Z3Bitvector>(this, this, &P4_STD_BIT_TYPE, ctx->bv_val(0, INT_WIDTH)),
+            &P4_STD_BIT_TYPE);
+    }
+}
 
 void P4State::add_type(cstring type_name, const IR::Type *t) {
     if (check_for_type(type_name) != nullptr) {

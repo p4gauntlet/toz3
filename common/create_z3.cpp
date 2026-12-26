@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "exceptions.h"
+#include "frontends/p4/coreLibrary.h"
 #include "ir/id.h"
 #include "ir/vector.h"
 #include "lib/error.h"
@@ -32,7 +33,7 @@ std::vector<cstring> initializeParser(P4State *state, const IR::Type *resolved_t
         unsigned packet_inputs = 0;
         for (const auto *parameter : *params) {
             const auto *type = state->resolve_type(parameter->type)->to<IR::Type_Extern>();
-            if ((type != nullptr) && type->name == "packet_in") {
+            if (type && type->name == P4CoreLibrary::instance().packetIn.name) {
                 ++packet_inputs;
             }
         }
@@ -60,16 +61,6 @@ std::vector<cstring> initializeParser(P4State *state, const IR::Type *resolved_t
         param_names.push_back("$packet_cursor"_cs);
     }
     return param_names;
-}
-z3::expr zeroValue(const z3::expr &value) {
-    auto &ctx = value.ctx();
-    if (value.is_bool()) {
-        return ctx.bool_val(false);
-    }
-    if (value.is_bv()) {
-        return ctx.bv_val(0, value.get_sort().bv_size());
-    }
-    return value.is_int() ? ctx.int_val(0) : ctx.string_val("");
 }
 
 std::vector<std::pair<cstring, z3::expr>> collectOutputs(const P4State *state,
@@ -112,7 +103,7 @@ std::vector<std::pair<cstring, z3::expr>> evaluateArchitectureArgument(
     }
     const auto *params = resolved_type->checkedTo<IR::IApply>()->getApplyParameters();
     const auto fun_call = ctrl_instance->get_function(mangle_name("apply"_cs, params->size()));
-    state->push_scope();
+    state->push_block_scope();
     auto param_names = initializeParser(state, resolved_type, params, param_name);
     IR::Vector<IR::Argument> synthesized_args;
     for (const auto *param : *params) {
@@ -144,6 +135,10 @@ std::vector<std::pair<cstring, z3::expr>> evaluateArchitectureArgument(
     state->merge_exit_states();
 
     // COLLECT
+    // Check the invocation sequence before comparing data-dependent effects.
+    // A missing call can be witnessed without solving for any argument values.
+    param_names.push_back("$extern_calls"_cs);
+    param_names.push_back("$extern_history"_cs);
     auto state_vars = collectOutputs(state, param_names);
 
     const auto termination = state->get_termination_condition().simplify();

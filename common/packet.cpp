@@ -1,6 +1,7 @@
 #include "packet.h"
 
 #include "exceptions.h"
+#include "frontends/p4/coreLibrary.h"
 #include "state.h"
 #include "type_inference.h"
 #include "visitor_interpret.h"
@@ -71,17 +72,64 @@ z3::expr argument(P4State *state, const IR::Method *method, unsigned index) {
         ->simplify(normalization);
 }
 
+// P4 emits the valid headers of a struct, union or stack in member order.
+// This gives an aggregate emit and its expansion the same observable effects.
+z3::expr emitHeaders(const StructBase &value, z3::expr history) {
+    const auto *header = value.to<HeaderInstance>();
+    if (!header) {
+        for (const auto &member : *value.get_member_map()) {
+            history = emitHeaders(*member.second->checkedTo<StructBase>(), history);
+        }
+        return history;
+    }
+    const auto &valid = *header->get_valid();
+    if (valid.is_false() || header->get_width() == 0) {
+        return history;
+    }
+    auto &ctx = history.ctx();
+    z3::expr_vector fields(ctx);
+    // get_z3_vars flattens nested fields and puts header validity first.
+    // Guard the whole emission once, so invalid data never enters the history.
+    const auto enabled = ctx.bool_val(true);
+    const auto values = header->get_z3_vars(""_cs, &enabled);
+    for (size_t i = 1; i < values.size(); ++i) {
+        const auto &field = values[i].second;
+        if (field.is_bool()) {
+            fields.push_back(pure_bv_cast(field, ctx.bv_sort(1)));
+        } else if (field.is_bv()) {
+            fields.push_back(field);
+        }
+    }
+    if (fields.empty()) {
+        return history;
+    }
+    const auto bits = z3::concat(fields);
+    const auto append =
+        ctx.function("packet_emit", history.get_sort(), bits.get_sort(), history.get_sort());
+    return z3::ite(valid, append(history, bits), history);
+}
+
 }  // namespace
 
-P4Z3Instance *execute_packet_method(Z3Visitor *visitor, const IR::Method *method) {
+P4Z3Instance *execute_packet_method(Z3Visitor *visitor, const IR::Method *method,
+                                    const IR::Type_Extern *receiver) {
     auto *state = visitor->get_state();
     auto &ctx = *state->get_z3_ctx();
+    const auto &core = P4CoreLibrary::instance();
+    if (receiver->name == core.packetOut.name) {
+        BUG_CHECK(method->name == core.packetOut.emit.name, "Unknown packet_out method %1%",
+                  method);
+        const auto name = method->getParameters()->getParameter(0)->name;
+        const auto *value = state->get_var(name)->checkedTo<StructBase>();
+        state->set_extern_history(emitHeaders(*value, state->extern_history()));
+        return allocate_instance<VoidResult>(state);
+    }
     const auto *return_type = state->resolve_type(method->type->returnType);
-    if (method->name == "length") {
+    if (method->name == core.packetIn.length.name) {
         return allocate_instance<Z3Bitvector>(state, state, IR::Type_Bits::get(PACKET_LENGTH_WIDTH),
                                               packet_length(state));
     }
-    if (method->name == "advance") {
+    if (method->name == core.packetIn.advance.name) {
         const auto bits = z3::bv2int(argument(state, method, 0), false);
         check_packet_read(visitor, bits);
         if (!state->has_exited()) {
@@ -91,7 +139,7 @@ P4Z3Instance *execute_packet_method(Z3Visitor *visitor, const IR::Method *method
         }
         return allocate_instance<VoidResult>(state);
     }
-    if (method->name == "lookahead") {
+    if (method->name == core.packetIn.lookahead.name) {
         const auto width = serialized_size(*state, return_type, false).convert_to<unsigned>();
         check_packet_read(visitor, ctx.int_val(width));
         auto *result = state->gen_instance(cstring(UNDEF_LABEL), return_type);
@@ -107,7 +155,7 @@ P4Z3Instance *execute_packet_method(Z3Visitor *visitor, const IR::Method *method
         }
         return Z3Bitvector(state, bitType(width), input).cast_allocate(return_type);
     }
-    if (method->name == "extract") {
+    if (method->name == core.packetIn.extract.name) {
         return extractPacket(visitor, method);
     }
     throw UnsupportedFeatureError("Unsupported packet_in method " + method->name.name);

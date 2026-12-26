@@ -223,26 +223,27 @@ bool Z3Visitor::preorder(const IR::Declaration_Instance *di) {
     }
     if (const auto *te = resolved_type->to<IR::Type_Extern>()) {
         te = specialize_extern(te, *di->arguments);
-        state->declare_var(instance_name, allocate_instance<ExternInstance>(state, state, te), te);
+        state->declare_var(instance_name, state->gen_instance(state->instance_name(di), te), te);
         return false;
     }
     if (const auto *array = resolved_type->to<IR::Type_Array>()) {
         if (const auto *element = state->resolve_type(array->elementType)->to<IR::Type_Extern>()) {
             auto *specialized = array->clone();
             specialized->elementType = specialize_extern(element, *di->arguments);
-            state->declare_var(instance_name, state->gen_instance(instance_name, specialized),
-                               specialized);
+            auto *elements = state->gen_instance(state->instance_name(di), specialized);
+            state->declare_var(instance_name, elements, specialized);
             return false;
         }
     }
     if (const auto *container = resolved_type->to<IR::IContainer>()) {
+        const auto path = state->instance_name(di);
         auto var_map = state->merge_args_with_params(this, *di->arguments,
                                                      *container->getConstructorParameters(),
-                                                     *container->getTypeParameters());
+                                                     *container->getTypeParameters(), path);
         resolved_type = resolved_type->apply(TypeModifier(&var_map.types))->checkedTo<IR::Type>();
         state->declare_var(
             instance_name,
-            allocate_instance<ControlInstance>(state, state, resolved_type, var_map.values),
+            allocate_instance<ControlInstance>(state, state, resolved_type, var_map.values, path),
             resolved_type);
         return false;
     }
@@ -659,6 +660,10 @@ bool Z3Visitor::preorder(const IR::BlockStatement *b) {
             visit(c);
             state->pop_forward_cond();
             state->merge_vars(!guard, skipped);
+            // A return or exit here only applies to the paths that reached c.
+            // Paths that took continue or break still reach the loop boundary.
+            state->set_returned(false);
+            state->set_exit(false);
         }
         if (state->has_returned() || state->has_exited()) {
             break;

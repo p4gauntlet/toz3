@@ -43,6 +43,9 @@ class P4Scope {
     bool has_static_decl(cstring name) const { return static_decls.count(name) > 0; }
     const std::map<cstring, P4Declaration *> *get_decl_map() const { return &static_decls; }
     /****** VARIABLES ******/
+    // Path of the control or parser whose local instances we are constructing.
+    cstring instance_path;
+    cstring instance_type;
     P4Z3Instance *get_var(cstring name) const {
         auto it = var_map.find(name);
         if (it != var_map.end()) {

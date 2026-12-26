@@ -102,7 +102,17 @@ This check is source-directed: the target must preserve an observation where the
 
 **Tables.** Table contents are not generally known at compile time. Following the paper's approach, we use symbolic match values, action choices, and control-plane arguments. We interpret the selected actions and merge their effects under the corresponding conditions. This lets us compare table-related transformations without selecting a concrete control-plane configuration or representing every entry in a target's table.
 
-**Externs.** For externs without explicit effect models, we use symbolic return and output values. This follows the paper's abstraction of an extern as a call returning an arbitrary value. The current implementation names these values by method and output parameter; it does not generally distinguish repeated calls or model receiver-specific mutable state. Extern arrays use the same abstraction. This is not an uninterpreted function of all call arguments, nor does it implement the paper's description of a new free variable for every call.
+**Externs.** Each block starts with two empty histories. For an effectful method `f` with receiver `r`, incoming state `h` and inputs `a`, we compute `t = step_f(r, h, a)` and set `$extern_history` to `t`. The return value and each copy-out are separate uninterpreted functions of `t`. The same call in the same state produces the same results. Different inputs allow different results. A free function omits `r`.
+
+We evaluate arguments once in source order. The model reads the bound inputs in parameter order, including the original values of `inout` parameters. Each aggregate contributes its scalar fields and header validity. We mask fields of invalid headers. A receiver carries its instance path through copies and aliases. A symbolic array index selects among these handles.
+
+The second history, `$extern_calls`, records only the sequence of effectful methods and receivers. An extern can count invocations even if an argument is unspecified. With `--allow-undefined`, this observation lets us detect a [dropped call](../tests/violated/extern_stack_index) independently of the argument. Branches merge both histories like other variables, and we compare them along with the block outputs.
+
+`@noSideEffects` methods can read the state without advancing either history. `@pure` methods depend only on the receiver and inputs. Extern factories and `static_assert` run at compile time. Parser packet operations and `verify` keep their explicit models.
+
+Both histories use 32-bit uninterpreted functions. We do not require distinct calls to have distinct results. The model can conflate overloads with the same name and flattened argument sorts. It relies on stable instance paths across checkpoints and abstracts constructor configuration. It can flag changes that a target permits, such as reordering independent methods or rewriting the format string and arguments of `log_msg` together.
+
+`packet_out.emit` records the bits of each valid, nonempty header in declaration order. The ordinary argument binding rules evaluate the argument once. An aggregate emission has the same effect as emitting its members in order. The model keeps header boundaries and uses the declared maximum width for `varbit` fields, so it cannot establish every equivalence between serialized byte streams.
 
 These environment models determine which relationships between observations we preserve. A validation result is relative to those choices. For example, the packet-read model preserves consistency between identical reads, while the general extern model does not describe how a register's contents evolve across calls.
 
