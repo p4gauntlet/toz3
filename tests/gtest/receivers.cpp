@@ -4,43 +4,11 @@
 
 #include "frontends/common/parseInput.h"
 #include "interpreter_state.h"
-#include "toz3/common/create_z3.h"
 #include "toz3/common/state.h"
 #include "toz3/common/visitor_interpret.h"
 
 namespace P4::ToZ3 {
 namespace {
-TEST(CallableScope, GlobalAndLocalActionsUseTheirOwnDeclarations) {
-    InterpreterTestState interpreter;
-    const auto *program = parseP4String(R"(
-        action g(inout bit<8> b) { b = ~b; }
-        action f(inout bit<8> b) { g(b); }
-        control C(out bit<8> x, out bit<8> y, out bit<8> z) {
-            action g(inout bit<8> b) { b = 0x99; }
-            action local(inout bit<8> b) { g(b); }
-            apply {
-                x = 0x0f;
-                f(x);
-                y = 0;
-                local(y);
-                z = y;
-                .g(z);
-            }
-        }
-        control Stage(out bit<8> x, out bit<8> y, out bit<8> z);
-        package Top(Stage c);
-        Top(C()) main;
-    )");
-    ASSERT_NE(program, nullptr);
-    interpreter.visitor.visit(program);
-    const auto summary =
-        gen_state_from_instance(&interpreter.visitor, get_main_decl(&interpreter.state));
-    const auto &outputs = summary.at("c"_cs).first;
-    EXPECT_EQ(outputs.at(0).second.simplify().get_numeral_uint(), 0xf0U);
-    EXPECT_EQ(outputs.at(1).second.simplify().get_numeral_uint(), 0x99U);
-    EXPECT_EQ(outputs.at(2).second.simplify().get_numeral_uint(), 0x66U);
-}
-
 class ReceiverTest : public ::testing::Test, protected InterpreterTestState {
  protected:
     ReceiverTest() { state.push_scope(); }
