@@ -1,6 +1,7 @@
 #include "type_simple.h"
 
 #include <algorithm>
+#include <bit>
 #include <vector>
 
 #include "ir/id.h"
@@ -111,12 +112,28 @@ P4Z3Instance *Z3Bitvector::operator!() const {
 
 /****** BINARY OPERANDS ******/
 
+namespace {
+z3::expr multiply(const z3::expr &left, const z3::expr &right) {
+    // Normalize constant products before an enclosing expression distributes
+    // them over additions. This matches the shifts produced by strength reduction.
+    uint64_t factor;
+    if (left.is_numeral() && left.is_numeral_u64(factor) && std::has_single_bit(factor)) {
+        return z3::shl(right, std::countr_zero(factor)).simplify();
+    }
+    if (right.is_numeral() && right.is_numeral_u64(factor) && std::has_single_bit(factor)) {
+        return z3::shl(left, std::countr_zero(factor)).simplify();
+    }
+    return left * right;
+}
+}  // namespace
+
 P4Z3Instance *Z3Bitvector::operator*(const P4Z3Instance &other) const {
     if (width == 0) {
         return copy();
     }
     auto other_expr = align_bitvectors(&other, val.get_sort(), false, "*"_cs);
-    return allocate_instance<Z3Bitvector>(state, state, p4_type, val * other_expr, is_signed);
+    return allocate_instance<Z3Bitvector>(state, state, p4_type, multiply(val, other_expr),
+                                          is_signed);
 }
 
 P4Z3Instance *Z3Bitvector::operator/(const P4Z3Instance &other) const {
@@ -519,7 +536,7 @@ P4Z3Instance *Z3Int::operator*(const P4Z3Instance &other) const {
     if (const auto *other_val = other.to<Z3Bitvector>()) {
         auto cast_val = pure_bv_cast(val, other_val->get_val()->get_sort());
         return allocate_instance<Z3Bitvector>(state, state, other_val->get_p4_type(),
-                                              cast_val * *other_val->get_val());
+                                              multiply(cast_val, *other_val->get_val()));
     }
     P4C_UNIMPLEMENTED("* not implemented for %s.", other.get_static_type());
 }
