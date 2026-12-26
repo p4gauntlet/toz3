@@ -9,6 +9,8 @@
 
 #include "defaults.h"
 #include "exceptions.h"
+#include "frontends/p4/coreLibrary.h"
+#include "frontends/p4/staticAssert.h"
 #include "ir/id.h"
 #include "ir/indexed_vector.h"
 #include "ir/ir.h"
@@ -187,32 +189,17 @@ void resolve_stack_call(Z3Visitor *visitor, P4State *state, const MemberStruct &
     state->set_expr_result(result != nullptr ? result : allocate_instance<VoidResult>(state));
 }
 
-FunOrMethod resolve_var_or_decl_parent(P4State *state, const MemberStruct &member_struct,
+FunOrMethod resolve_var_or_decl_parent(const P4Z3Instance *parent_class,
+                                       const MemberStruct &member_struct,
                                        const IR::Vector<IR::Argument> &arguments) {
-    const auto *parent_class = get_member_parent(state, member_struct);
     const auto *name = std::get_if<cstring>(&member_struct.members.back());
     if (name == nullptr) {
         throw UnsupportedFeatureError("Member type not implemented.");
     }
     if (parent_class->is<ExternInstance>()) {
         const auto *type = parent_class->get_p4_type()->checkedTo<IR::Type_Extern>();
-        const IR::Method *selected = nullptr;
-        for (const auto *method : type->methods) {
-            if (method->name != *name || !arguments_match(*method->getParameters(), arguments)) {
-                continue;
-            }
-            BUG_CHECK(!selected, "Ambiguous extern method %s", name);
-            selected = method;
-        }
+        const IR::Method *selected = type->lookupMethod(*name, &arguments);
         BUG_CHECK(selected, "No matching extern method %s", name);
-        if (type->name == "packet_out" && selected->name == "emit" && arguments.size() == 1) {
-            // Lowering a single aggregate emit can produce several individual emits.
-            // Evaluate the input, but leave packet serialization outside the model.
-            return [state](EvaluationContext *visitor, const IR::Vector<IR::Argument> *args) {
-                visitor->evaluate(args->front()->expression);
-                state->set_expr_result(allocate_instance<VoidResult>(state));
-            };
-        }
         return selected;
     }
     auto member_identifier = mangle_name(*name, arguments.size());
@@ -263,12 +250,19 @@ P4Z3Instance *exec_function(Z3Visitor *visitor, const IR::Function *f) {
     return allocate_instance<VoidResult>(state);
 }
 
-P4Z3Instance *exec_method(Z3Visitor *visitor, const IR::Method *m, bool packet_in) {
+P4Z3Instance *exec_method(Z3Visitor *visitor, const IR::Method *m,
+                          const IR::Type_Extern *receiver) {
     auto *state = visitor->get_state();
-    if (packet_in && state->find_var("$packet_id"_cs) != nullptr) {
-        return execute_packet_method(visitor, m);
+    if (receiver != nullptr) {
+        const auto &core = P4CoreLibrary::instance();
+        if (receiver->name == core.packetOut.name ||
+            (receiver->name == core.packetIn.name && state->find_var("$packet_id"_cs))) {
+            return execute_packet_method(visitor, m, receiver);
+        }
+    } else if (m->name == staticAssertMethodName) {
+        return state->get_var(m->getParameters()->getParameter(0)->name)->copy();
     }
-    if (m->name == "verify" && (state->find_var("$parser_error"_cs) != nullptr)) {
+    if (!receiver && m->name == "verify" && state->find_var("$parser_error"_cs)) {
         const auto *condition =
             state->get_var(m->getParameters()->getParameter(0)->name)->to<NumericVal>();
         const auto *error =
@@ -280,32 +274,27 @@ P4Z3Instance *exec_method(Z3Visitor *visitor, const IR::Method *m, bool packet_i
     }
     const auto method_name = infer_name(m, m->name.name);
     const auto *method_type = state->resolve_type(m->type->returnType);
-    const auto prefix = "$extern." + method_name;
-    const bool pure =
-        m->hasAnnotation(IR::Annotation::pureAnnotation) || m->name == "static_assert";
-    const auto history = pure ? state->get_z3_ctx()->bv_val(0, INT_WIDTH)
-                              : *state->get_var<Z3Bitvector>("$extern_history"_cs)->get_val();
+    // Extern factories construct handles at compile time, before any block runs.
+    if (method_type->is<IR::Type_Extern>()) {
+        return state->gen_instance(method_name, method_type);
+    }
+    const auto prefix =
+        receiver ? "$extern." + receiver->name.name + "." + method_name : "$extern." + method_name;
+    const bool pure = m->hasAnnotation(IR::Annotation::pureAnnotation);
+    const auto history = pure ? state->get_z3_ctx()->bv_val(0, INT_WIDTH) : state->extern_history();
     if (!pure && !m->hasAnnotation(IR::Annotation::noSideEffectsAnnotation)) {
         // Each effect extends the history once, even when its result is discarded.
         // Z3 shares the incoming term between the new history and all results.
         const auto next = history.ctx().function((prefix + ".step").c_str(), history.get_sort(),
                                                  history.get_sort())(history);
-        state->update_var("$extern_history"_cs,
-                          allocate_instance<Z3Bitvector>(state, state, &P4_STD_BIT_TYPE, next));
+        state->set_extern_history(next);
     }
     const auto result = [&](cstring name, const IR::Type *type) {
         auto *instance = state->gen_instance(name, type);
         if (auto *scalar = instance->to_mut<ValContainer>()) {
-            if (!pure) {
-                scalar->bind_extern(name, history);
-            }
+            scalar->bind_extern(name, history);
         } else if (auto *aggregate = instance->to_mut<StructBase>()) {
-            if (pure) {
-                aggregate->propagate_validity(nullptr);
-                aggregate->bind(nullptr, 0);
-            } else {
-                aggregate->bind_extern(history);
-            }
+            aggregate->bind_extern(history);
         }
         return instance;
     };
@@ -352,7 +341,7 @@ bool Z3Visitor::preorder(const IR::MethodCallExpression *mce) {
         return false;
     }
     const IR::Node *callable = nullptr;
-    bool packet_in = false;
+    const IR::Type_Extern *receiver = nullptr;
     const auto *arguments = mce->arguments;
     auto arg_size = arguments->size();
 
@@ -362,23 +351,15 @@ bool Z3Visitor::preorder(const IR::MethodCallExpression *mce) {
         callable = state->resolve_callable(path_identifier, *arguments);
     } else if (const auto *member = method_type->to<IR::Member>()) {
         auto member_struct = get_member_struct(state, this, member);
-        if (state->find_var(member_struct.main_member) != nullptr) {
-            const auto parents = get_member_parents(state, member_struct);
-            if (parents.size() == 1) {
-                const auto *type = parents.front().second->get_p4_type()->to<IR::Type_Extern>();
-                packet_in = (type != nullptr) && type->name == "packet_in";
-            }
-        }
-        // try to resolve and find a function pointer
-        if (member_struct.has_index() &&
-            !get_member_parent(state, member_struct)->is<ExternInstance>()) {
+        const auto *parent = get_member_parent(state, member_struct);
+        if (member_struct.has_index() && !parent->is<ExternInstance>()) {
             resolve_stack_call(this, state, member_struct, arguments);
             return false;
         }
         // Extern array elements share the scalar extern-call abstraction. Resolve
         // the selected handle, then evaluate arguments/copy-out once, including
         // when the saved receiver index is symbolic.
-        auto resolved_call = resolve_var_or_decl_parent(state, member_struct, *arguments);
+        auto resolved_call = resolve_var_or_decl_parent(parent, member_struct, *arguments);
         if (const auto *function = std::get_if<P4Z3Function>(&resolved_call)) {
             // call the function directly for now
             (*function)(this, arguments);
@@ -386,6 +367,7 @@ bool Z3Visitor::preorder(const IR::MethodCallExpression *mce) {
         }
         if (const auto *decl = std::get_if<const IR::Method *>(&resolved_call)) {
             // We are retrieving a method from an extern object
+            receiver = parent->get_p4_type()->checkedTo<IR::Type_Extern>();
             callable = *decl;
         } else {
             throw InternalError("Unexpected method call member.");
@@ -393,13 +375,12 @@ bool Z3Visitor::preorder(const IR::MethodCallExpression *mce) {
     } else {
         throw UnsupportedFeatureError("Method call " + mce->toString() + " not supported.");
     }
-    // At this point, we assume we are dealing with a declaration
-    executeCallable(mce, callable, packet_in);
+    executeCallable(mce, callable, receiver);
     return false;
 }
 
 void Z3Visitor::executeCallable(const IR::MethodCallExpression *mce, const IR::Node *callable,
-                                bool packet_in) {
+                                const IR::Type_Extern *receiver) {
     const auto *arguments = mce->arguments;
     TypeSpecializer specializer(*state, *mce->typeArguments);
     callable = callable->clone()->apply(specializer);
@@ -426,7 +407,7 @@ void Z3Visitor::executeCallable(const IR::MethodCallExpression *mce, const IR::N
     } else if (const auto *a = callable->to<IR::Function>()) {
         return_expr = exec_function(this, a);
     } else if (const auto *a = callable->to<IR::Method>()) {
-        return_expr = exec_method(this, a, packet_in);
+        return_expr = exec_method(this, a, receiver);
     } else {
         throw UnsupportedFeatureError("Can not call callable " + callable->node_type_name());
     }
@@ -435,7 +416,9 @@ void Z3Visitor::executeCallable(const IR::MethodCallExpression *mce, const IR::N
     // Copy back the inputs that matter.
     const auto saved_outputs = state->get_copy_out_args();
     state->copy_out();
-    if (packet_in && !state->has_exited() && callable->checkedTo<IR::Method>()->name == "extract") {
+    const auto &packet = P4CoreLibrary::instance().packetIn;
+    if (receiver && receiver->name == packet.name && !state->has_exited() &&
+        callable->checkedTo<IR::Method>()->name == packet.extract.name) {
         // The out destination was saved before any other arguments were evaluated.
         for (const auto &argument : saved_outputs) {
             if (argument.first.next_stack) {

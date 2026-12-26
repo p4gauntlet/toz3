@@ -104,9 +104,11 @@ This check is source-directed: the target must preserve an observation where the
 
 **Externs.** Each block starts with an empty symbolic call history. For a method `f` without an explicit model, we represent the return value and each output as separate uninterpreted functions of the incoming history `h`. An effectful call then updates the history to `step_f(h)`. Branches merge histories just like other variables, so a call on an untaken branch has no effect. We compare the final `$extern_history` along with the block outputs. This makes dropped calls and changes in the order of different methods observable even when no return value is used.
 
-`@noSideEffects` methods can observe the history without advancing it. `@pure` methods and `static_assert` are independent of it. Parser packet operations and `verify` keep their explicit models. We evaluate the input of `packet_out.emit` but do not model serialization: lowering one aggregate emission can produce several calls.
+`@noSideEffects` methods can observe the history without advancing it. `@pure` methods are independent of it. Extern factories and `static_assert` run at compile time. Parser packet operations and `verify` keep their explicit models.
 
-The history records method names. It does not distinguish receivers, overloads with the same name, or argument values. This means that swapping two calls to the same method can go undetected. The model also treats the order of unrelated effectful methods as observable, even when a particular target allows them to commute.
+For generic externs, the history records the extern type and method name. It does not distinguish instances of a type, overloads with the same name, or argument values. Swapping two calls to the same method can therefore go undetected. The model also treats the order of unrelated effectful methods as observable, even when a particular target allows them to commute.
+
+`packet_out.emit` records the bits of each valid, nonempty header in declaration order. The ordinary argument binding rules evaluate the argument once. An aggregate emission has the same effect as emitting its members in order. The model keeps header boundaries and uses the declared maximum width for `varbit` fields, so it cannot establish every equivalence between serialized byte streams.
 
 These environment models determine which relationships between observations we preserve. A validation result is relative to those choices. For example, the packet-read model preserves consistency between identical reads, while the general extern model does not describe how a register's contents evolve across calls.
 

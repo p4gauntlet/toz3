@@ -111,6 +111,8 @@ class P4State {
     }
     /****** SCOPES AND STATES ******/
     void push_block_scope();
+    z3::expr extern_history() const;
+    void set_extern_history(const z3::expr &history);
     void push_scope();
     void pop_scope();
     void restore_state(const ProgState &set_scopes) { scopes = set_scopes; }

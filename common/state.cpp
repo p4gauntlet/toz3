@@ -561,6 +561,15 @@ void P4State::push_scope() { scopes.push_back(P4Scope()); }
 
 void P4State::pop_scope() { scopes.pop_back(); }
 
+z3::expr P4State::extern_history() const {
+    return *get_var<Z3Bitvector>("$extern_history"_cs)->get_val();
+}
+
+void P4State::set_extern_history(const z3::expr &history) {
+    update_var("$extern_history"_cs,
+               allocate_instance<Z3Bitvector>(this, this, &P4_STD_BIT_TYPE, history));
+}
+
 void P4State::push_block_scope() {
     push_scope();
     // Keep the history in the symbolic store so that branches, parser jobs,
