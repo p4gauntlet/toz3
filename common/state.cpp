@@ -720,16 +720,12 @@ P4State::ResolvedCallable P4State::resolve_callable(
     const IR::Node *result = nullptr;
     for (const auto *declaration : owner.get_overloads(name)) {
         const auto *node = declaration->get_decl();
-        const IR::ParameterList *parameters = nullptr;
-        if (const auto *function = node->to<IR::Function>()) {
-            parameters = function->getParameters();
-        } else if (const auto *method = node->to<IR::Method>()) {
-            parameters = method->getParameters();
-        } else if (const auto *action = node->to<IR::P4Action>()) {
-            parameters = action->getParameters();
-        }
-        if (parameters == nullptr ||
-            !arguments_match(*parameters, arguments, node->is<IR::P4Action>())) {
+        const auto *callable = node->checkedTo<IR::IFunctional>();
+        // A table can supply the directionless parameters of an action later.
+        const bool matches = node->is<IR::P4Action>()
+                                 ? arguments_match(*callable->getParameters(), arguments, true)
+                                 : callable->callMatches(&arguments);
+        if (!matches) {
             continue;
         }
         BUG_CHECK(!result, "Ambiguous callable %s", name);

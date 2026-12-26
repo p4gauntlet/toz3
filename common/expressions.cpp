@@ -331,13 +331,13 @@ bool Z3Visitor::preorder(const IR::MethodCallExpression *mce) {
     if (evaluateSizeMethod(state, mce)) {
         return false;
     }
-    P4State::ResolvedCallable callable{};
+    const IR::Node *callable = nullptr;
     bool packet_in = false;
     const auto *arguments = mce->arguments;
 
     const auto *method_type = mce->method;
     if (const auto *path_expr = method_type->to<IR::PathExpression>()) {
-        callable = state->resolve_callable(*path_expr->path, *arguments);
+        callable = path_expr;
     } else if (const auto *member = method_type->to<IR::Member>()) {
         auto member_struct = get_member_struct(state, this, member);
         if (state->find_var(member_struct.main_member) != nullptr) {
@@ -364,23 +364,28 @@ bool Z3Visitor::preorder(const IR::MethodCallExpression *mce) {
         }
         if (const auto *decl = std::get_if<const IR::Method *>(&resolved_call)) {
             // We are retrieving a method from an extern object
-            callable = {*decl, 0};
+            callable = *decl;
         } else {
             throw InternalError("Unexpected method call member.");
         }
     } else {
         throw UnsupportedFeatureError("Method call " + mce->toString() + " not supported.");
     }
-    // At this point, we assume we are dealing with a declaration
     executeCallable(mce, callable, packet_in);
     return false;
 }
 
-void Z3Visitor::executeCallable(const IR::MethodCallExpression *mce,
-                                P4State::ResolvedCallable resolved, bool packet_in) {
+void Z3Visitor::executeCallable(const IR::MethodCallExpression *mce, const IR::Node *callable,
+                                bool packet_in) {
     const auto *arguments = mce->arguments;
+    size_t scope_depth = 0;
+    if (const auto *path = callable->to<IR::PathExpression>()) {
+        const auto resolved = state->resolve_callable(*path->path, *arguments);
+        callable = resolved.declaration;
+        scope_depth = resolved.scope_depth;
+    }
     TypeSpecializer specializer(*state, *mce->typeArguments);
-    const auto *callable = resolved.declaration->clone()->apply(specializer);
+    callable = callable->clone()->apply(specializer);
 
     const IR::ParameterList *params = nullptr;
     const IR::TypeParameters *type_params = nullptr;
@@ -396,7 +401,7 @@ void Z3Visitor::executeCallable(const IR::MethodCallExpression *mce,
         return;
     }
     // Arguments use the caller's scope. Calls in the body use the declaration's scope.
-    state->set_callable_parent(resolved.scope_depth);
+    state->set_callable_parent(scope_depth);
     // Substitute into the declaration rather than shadowing caller-side type names.
     callable = callable->apply(TypeModifier(&inferred_types));
     // Switch based on the dynamic callable type. The visitor is too cumbersome.
