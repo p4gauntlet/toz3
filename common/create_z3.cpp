@@ -135,8 +135,10 @@ std::vector<std::pair<cstring, z3::expr>> evaluateArchitectureArgument(
     state->merge_exit_states();
 
     // COLLECT
-    param_names.push_back("$extern_history"_cs);
+    // Check the invocation sequence before comparing data-dependent effects.
+    // A missing call can be witnessed without solving for any argument values.
     param_names.push_back("$extern_calls"_cs);
+    param_names.push_back("$extern_history"_cs);
     auto state_vars = collectOutputs(state, param_names);
 
     const auto termination = state->get_termination_condition().simplify();
