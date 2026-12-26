@@ -202,7 +202,16 @@ class P4State {
     /****** DECLARATIONS ******/
     void declare_static_decl(cstring name, P4Declaration *decl);
     const P4Declaration *get_static_decl(cstring name) const;
-    const IR::Node *resolve_callable(cstring name, const IR::Vector<IR::Argument> &arguments) const;
+    struct ResolvedCallable {
+        const IR::Node *declaration;
+        size_t scope_depth;
+    };
+    ResolvedCallable resolve_callable(const IR::Path &path,
+                                      const IR::Vector<IR::Argument> &arguments) const;
+    void set_callable_parent(size_t depth) {
+        BUG_CHECK(depth < scopes.size(), "Invalid enclosing scope for a call");
+        get_mut_current_scope()->set_callable_parent(depth);
+    }
     P4Declaration *find_static_decl(cstring name) const;
     template <typename T>
     const T *get_static_decl(cstring name) const {

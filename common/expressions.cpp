@@ -334,12 +334,11 @@ bool Z3Visitor::preorder(const IR::MethodCallExpression *mce) {
     const IR::Node *callable = nullptr;
     bool packet_in = false;
     const auto *arguments = mce->arguments;
-    auto arg_size = arguments->size();
 
     const auto *method_type = mce->method;
     if (const auto *path_expr = method_type->to<IR::PathExpression>()) {
-        auto path_identifier = mangle_name(path_expr->path->name.name, arg_size);
-        callable = state->resolve_callable(path_identifier, *arguments);
+        // Keep the full path until we resolve the declaration and its enclosing scope together.
+        callable = path_expr;
     } else if (const auto *member = method_type->to<IR::Member>()) {
         auto member_struct = get_member_struct(state, this, member);
         if (state->find_var(member_struct.main_member) != nullptr) {
@@ -381,6 +380,12 @@ bool Z3Visitor::preorder(const IR::MethodCallExpression *mce) {
 void Z3Visitor::executeCallable(const IR::MethodCallExpression *mce, const IR::Node *callable,
                                 bool packet_in) {
     const auto *arguments = mce->arguments;
+    size_t scope_depth = 0;
+    if (const auto *path = callable->to<IR::PathExpression>()) {
+        const auto resolved = state->resolve_callable(*path->path, *arguments);
+        callable = resolved.declaration;
+        scope_depth = resolved.scope_depth;
+    }
     TypeSpecializer specializer(*state, *mce->typeArguments);
     callable = callable->clone()->apply(specializer);
 
@@ -397,6 +402,8 @@ void Z3Visitor::executeCallable(const IR::MethodCallExpression *mce, const IR::N
         state->set_expr_result(allocate_instance<VoidResult>(state));
         return;
     }
+    // Arguments use the caller's scope. Calls in the body use the declaration's scope.
+    state->set_callable_parent(scope_depth);
     // Substitute into the declaration rather than shadowing caller-side type names.
     callable = callable->apply(TypeModifier(&inferred_types));
     // Switch based on the dynamic callable type. The visitor is too cumbersome.
