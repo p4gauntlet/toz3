@@ -15,6 +15,17 @@
 
 namespace P4::ToZ3 {
 
+z3::expr zeroValue(const z3::expr &value) {
+    auto &ctx = value.ctx();
+    if (value.is_bool()) {
+        return ctx.bool_val(false);
+    }
+    if (value.is_bv()) {
+        return ctx.bv_val(0, value.get_sort().bv_size());
+    }
+    return value.is_int() ? ctx.int_val(0) : ctx.string_val("");
+}
+
 z3::expr pure_bv_cast(const z3::expr &expr, const z3::sort &dest_type, bool is_signed) {
     // Integer destinations encode the singleton bit<0>, since Z3 has no empty bitvectors.
     if (dest_type.is_int()) {

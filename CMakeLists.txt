@@ -201,6 +201,10 @@ set(
   # See tests/violated/extern_stack_index.
   ${core_dir}/array_field.p4
   ${core_dir}/control-hs-index-test5.p4
+  # FlattenLogMsg changes both the format string and the argument structure.
+  # Equivalence requires a model of the target's formatting conventions.
+  ${core_dir}/issue5035.p4
+  ${v1model_dir}/issue2201${v1model_suffix}.p4
   # SimplifyDefUse removes an assignment observable after extraction rejects.
   ${core_dir}/invalid-hdr-warnings4.p4
   # SideEffectOrdering moves lookahead before a rejecting stack.next argument.

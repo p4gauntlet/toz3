@@ -43,7 +43,7 @@ class Z3Visitor : public Inspector, public EvaluationContext {
     bool try_additive_loop(const IR::ForStatement *loop, cstring index);
     void runCollectionLoop(const IR::ForInStatement *loop);
     void executeCallable(const IR::MethodCallExpression *mce, const IR::Node *callable,
-                         const IR::Type_Extern *receiver);
+                         const ExternInstance *receiver);
 
     /***** Unimplemented *****/
     bool preorder(const IR::Node *expr) override {

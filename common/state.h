@@ -98,7 +98,8 @@ class P4State {
     BoundArguments merge_args_with_params(EvaluationContext *visitor,
                                           const IR::Vector<IR::Argument> &args,
                                           const IR::ParameterList &params,
-                                          const IR::TypeParameters &type_params);
+                                          const IR::TypeParameters &type_params,
+                                          cstring instance_path = cstring());
     TypeBindings copy_in(EvaluationContext *visitor, const ParamInfo &param_info);
     void copy_out();
     void set_copy_out_args(const CopyArgs &out_args) {
@@ -111,6 +112,8 @@ class P4State {
     }
     /****** SCOPES AND STATES ******/
     void push_block_scope();
+    void set_instance_path(cstring path, cstring type);
+    cstring instance_name(const IR::Declaration_Instance *decl) const;
     z3::expr extern_history() const;
     void set_extern_history(const z3::expr &history);
     void push_scope();

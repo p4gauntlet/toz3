@@ -516,7 +516,11 @@ StackInstance::StackInstance(P4State *state, const IR::Type_Array *type, cstring
       elem_type(state->resolve_type(type->elementType)) {
     auto flat_id = member_id;
     for (size_t idx = 0; idx < int_size; ++idx) {
-        auto *member_var = state->gen_instance(name, elem_type, flat_id);
+        cstring member_name = std::to_string(idx);
+        // Extern elements have no serialized width, so offsets cannot identify them.
+        const auto element_name =
+            elem_type->is<IR::Type_Extern>() ? name + "[" + member_name + "]" : name;
+        auto *member_var = state->gen_instance(element_name, elem_type, flat_id);
         if (auto *si = member_var->to_mut<StructBase>()) {
             width += si->get_width();
             flat_id += si->get_width();
@@ -528,7 +532,6 @@ StackInstance::StackInstance(P4State *state, const IR::Type_Array *type, cstring
         } else {
             P4C_UNIMPLEMENTED("Type \"%s\" not supported!.", member_var->get_static_type());
         }
-        cstring member_name = std::to_string(idx);
         insert_member(member_name, member_var);
         member_types.insert({member_name, elem_type});
     }
@@ -1044,45 +1047,6 @@ P4Z3Instance *SerEnumInstance::operator|(const P4Z3Instance &other) const {
 
 /***
 ===============================================================================
-ExternInstance
-===============================================================================
-***/
-
-ExternInstance::ExternInstance(P4State *state, const IR::Type_Extern *p4_type)
-    : P4Z3Instance(p4_type), state(state), extern_type(p4_type) {
-    for (const auto *method : p4_type->methods) {
-        // FIXME: Overloading uses num of parameters, it should use types
-        cstring overloaded_name = method->name.name;
-        auto num_params = 0;
-        auto num_optional_params = 0;
-        for (const auto *param : method->getParameters()->parameters) {
-            if (param->isOptional() || param->defaultValue != nullptr) {
-                num_optional_params += 1;
-            } else {
-                num_params += 1;
-            }
-        }
-        for (auto idx = 0; idx <= num_optional_params; ++idx) {
-            // The IR has bizarre side effects when storing pointers in a
-            // map
-            // FIXME: Think about how to simplify this, maybe use their
-            // vector
-            cstring name = mangle_name(overloaded_name, num_params + idx);
-            methods.insert({name, method});
-        }
-    }
-}
-
-P4Z3Instance *ExternInstance::cast_allocate(const IR::Type *dest_type) const {
-    // There is only rudimentary casting support, just copy for now
-    // TODO: Make this proper and think about equality here...
-    return copy();
-    P4C_UNIMPLEMENTED("Unsupported cast from type %s to type %s for %s", p4_type, dest_type,
-                      get_static_type());
-}
-
-/***
-===============================================================================
 ListInstance
 ===============================================================================
 ***/
@@ -1263,9 +1227,8 @@ ControlInstance
 ***/
 
 ControlInstance::ControlInstance(P4State *state, const IR::Type *decl,
-                                 const VarMap &input_const_args)
-    : P4Z3Instance(decl), state(state) {
-    resolved_const_args.insert(input_const_args.begin(), input_const_args.end());
+                                 const VarMap &input_const_args, cstring path)
+    : P4Z3Instance(decl), state(state), resolved_const_args(input_const_args), instance_path(path) {
     const auto *params = decl->checkedTo<IR::IApply>()->getApplyParameters();
     auto num_params = 0;
     auto num_optional_params = 0;
@@ -1305,6 +1268,8 @@ void ControlInstance::apply(EvaluationContext *visitor, const IR::Vector<IR::Arg
     CHECK_NULL(params);
     const ParamInfo param_info = {*params, *args, *type_params, {}};
     state->copy_in(visitor, param_info);
+    const auto type_name = p4_type->checkedTo<IR::Type_Declaration>()->name.name;
+    state->set_instance_path(instance_path, type_name);
     for (const auto &const_arg : resolved_const_args) {
         state->declare_var(const_arg.first, const_arg.second.first, const_arg.second.second);
     }
@@ -1333,7 +1298,8 @@ P4Z3Instance *ControlInstance::cast_allocate(const IR::Type *dest_type) const {
         const auto mapping =
             infer_type_arguments(*state, *container->getTypeParameters(), {{p4_type, dest_type}});
         const auto *cast_type = p4_type->apply(TypeModifier(&mapping))->checkedTo<IR::Type>();
-        return allocate_instance<ControlInstance>(state, state, cast_type, resolved_const_args);
+        return allocate_instance<ControlInstance>(state, state, cast_type, resolved_const_args,
+                                                  instance_path);
     }
     P4C_UNIMPLEMENTED("Unsupported cast from type %s to type %s for %s", p4_type, dest_type,
                       get_static_type());

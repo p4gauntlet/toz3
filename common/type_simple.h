@@ -18,6 +18,7 @@ namespace P4::ToZ3 {
 class P4State;
 
 z3::expr pure_bv_cast(const z3::expr &expr, const z3::sort &dest_type, bool is_signed = false);
+z3::expr zeroValue(const z3::expr &value);
 
 class VoidResult : public P4Z3Instance {
  public:

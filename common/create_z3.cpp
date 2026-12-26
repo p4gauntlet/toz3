@@ -62,16 +62,6 @@ std::vector<cstring> initializeParser(P4State *state, const IR::Type *resolved_t
     }
     return param_names;
 }
-z3::expr zeroValue(const z3::expr &value) {
-    auto &ctx = value.ctx();
-    if (value.is_bool()) {
-        return ctx.bool_val(false);
-    }
-    if (value.is_bv()) {
-        return ctx.bv_val(0, value.get_sort().bv_size());
-    }
-    return value.is_int() ? ctx.int_val(0) : ctx.string_val("");
-}
 
 std::vector<std::pair<cstring, z3::expr>> collectOutputs(const P4State *state,
                                                          const std::vector<cstring> &names) {
@@ -146,6 +136,7 @@ std::vector<std::pair<cstring, z3::expr>> evaluateArchitectureArgument(
 
     // COLLECT
     param_names.push_back("$extern_history"_cs);
+    param_names.push_back("$extern_calls"_cs);
     auto state_vars = collectOutputs(state, param_names);
 
     const auto termination = state->get_termination_condition().simplify();

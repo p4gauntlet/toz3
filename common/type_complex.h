@@ -482,14 +482,16 @@ class ControlInstance : public P4Z3Instance, public FunctionClass {
  private:
     P4State *state;
     VarMap resolved_const_args;
-    // A wrapper class for table declarations
+    cstring instance_path;
+
  public:
-    // constructor
-    explicit ControlInstance(P4State *state, const IR::Type *decl, const VarMap &input_const_args);
+    explicit ControlInstance(P4State *state, const IR::Type *decl, const VarMap &input_const_args,
+                             cstring path = cstring());
     // Merge is a no-op here.
     void merge(const z3::expr & /*cond*/, const P4Z3Instance & /*then_expr*/) override{};
     ControlInstance *copy() const override {
-        return allocate_instance<ControlInstance>(state, state, p4_type, resolved_const_args);
+        return allocate_instance<ControlInstance>(state, state, p4_type, resolved_const_args,
+                                                  instance_path);
     }
 
     void apply(EvaluationContext *, const IR::Vector<IR::Argument> *);
@@ -577,37 +579,30 @@ class P4TableInstance : public P4Declaration, public FunctionClass {
                                  const IR::ListExpression *entry_keys) const;
 };
 
-class ExternInstance : public P4Z3Instance, public FunctionClass {
+class ExternInstance : public P4Z3Instance {
  public:
     DECLARE_TYPEINFO(ExternInstance, P4Z3Instance);
 
  private:
-    std::map<cstring, const IR::Method *> methods;
-    P4State *state;
-    const IR::Type_Extern *extern_type;
+    z3::expr handle;
 
  public:
-    explicit ExternInstance(P4State *state, const IR::Type_Extern *type);
-    // Merge is a no-op here.
-    void merge(const z3::expr & /*cond*/, const P4Z3Instance & /*then_expr*/) override{};
-    cstring get_static_type() const override { return "ExternInstance"_cs; }
-    cstring to_string() const override {
-        std::string ret = "ExternInstance(";
-        ret += ")";
-        return ret;
-    }
-
-    FunOrMethod get_function(cstring name) const override {
-        if (methods.count(name) > 0) {
-            return methods.at(name);
+    ExternInstance(const IR::Type_Extern *type, const z3::expr &handle)
+        : P4Z3Instance(type), handle(handle) {}
+    const z3::expr &get_handle() const { return handle; }
+    const IR::Type_Extern *type() const { return p4_type->checkedTo<IR::Type_Extern>(); }
+    void merge(const z3::expr &cond, const P4Z3Instance &then_expr) override {
+        const auto &other = then_expr.checkedTo<ExternInstance>()->handle;
+        if (!z3::eq(handle, other)) {
+            handle = z3::ite(cond, other, handle);
         }
-        return FunctionClass::get_function(name);
     }
-    // TODO: This is a little pointless....
+    cstring get_static_type() const override { return "ExternInstance"_cs; }
+    cstring to_string() const override { return handle.to_string(); }
     ExternInstance *copy() const override {
-        return allocate_instance<ExternInstance>(state, state, extern_type);
+        return allocate_instance<ExternInstance>(allocation_owner, *this);
     }
-    P4Z3Instance *cast_allocate(const IR::Type *dest_type) const override;
+    P4Z3Instance *cast_allocate(const IR::Type *) const override { return copy(); }
 };
 
 }  // namespace P4::ToZ3
