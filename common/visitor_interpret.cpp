@@ -659,6 +659,10 @@ bool Z3Visitor::preorder(const IR::BlockStatement *b) {
             visit(c);
             state->pop_forward_cond();
             state->merge_vars(!guard, skipped);
+            // A return or exit here only applies to the paths that reached c.
+            // Paths that took continue or break still reach the loop boundary.
+            state->set_returned(false);
+            state->set_exit(false);
         }
         if (state->has_returned() || state->has_exited()) {
             break;
