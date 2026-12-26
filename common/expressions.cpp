@@ -337,6 +337,7 @@ bool Z3Visitor::preorder(const IR::MethodCallExpression *mce) {
 
     const auto *method_type = mce->method;
     if (const auto *path_expr = method_type->to<IR::PathExpression>()) {
+        // Keep the full path until we resolve the declaration and its enclosing scope together.
         callable = path_expr;
     } else if (const auto *member = method_type->to<IR::Member>()) {
         auto member_struct = get_member_struct(state, this, member);
@@ -371,6 +372,7 @@ bool Z3Visitor::preorder(const IR::MethodCallExpression *mce) {
     } else {
         throw UnsupportedFeatureError("Method call " + mce->toString() + " not supported.");
     }
+    // At this point, we assume we are dealing with a declaration
     executeCallable(mce, callable, packet_in);
     return false;
 }
