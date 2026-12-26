@@ -557,7 +557,10 @@ void P4State::pop_lexical_scope() {
     }
 }
 
-void P4State::push_scope() { scopes.push_back(P4Scope()); }
+void P4State::push_scope() {
+    scopes.emplace_back();
+    set_callable_parent(scopes.size() - 1);
+}
 
 void P4State::pop_scope() { scopes.pop_back(); }
 
@@ -706,17 +709,16 @@ const P4Declaration *P4State::get_static_decl(cstring name) const {
     exit(1);
 }
 
-const IR::Node *P4State::resolve_callable(cstring name,
-                                          const IR::Vector<IR::Argument> &arguments) const {
-    const P4Scope *owner = &main_scope;
-    for (const auto &scope : Util::iterator_range(scopes).reverse()) {
-        if (scope.has_static_decl(name)) {
-            owner = &scope;
-            break;
-        }
+P4State::ResolvedCallable P4State::resolve_callable(
+    const IR::Path &path, const IR::Vector<IR::Argument> &arguments) const {
+    const auto name = mangle_name(path.name, arguments.size());
+    size_t depth = path.absolute ? 0 : scopes.size();
+    while (depth != 0 && !scopes[depth - 1].has_static_decl(name)) {
+        depth = scopes[depth - 1].get_callable_parent();
     }
+    const auto &owner = depth == 0 ? main_scope : scopes[depth - 1];
     const IR::Node *result = nullptr;
-    for (const auto *declaration : owner->get_overloads(name)) {
+    for (const auto *declaration : owner.get_overloads(name)) {
         const auto *node = declaration->get_decl();
         const IR::ParameterList *parameters = nullptr;
         if (const auto *function = node->to<IR::Function>()) {
@@ -734,7 +736,7 @@ const IR::Node *P4State::resolve_callable(cstring name,
         result = node;
     }
     BUG_CHECK(result, "No matching overload for %s", name);
-    return result;
+    return {result, depth};
 }
 
 P4Declaration *P4State::find_static_decl(cstring name) const {

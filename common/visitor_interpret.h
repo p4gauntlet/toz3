@@ -42,7 +42,7 @@ class Z3Visitor : public Inspector, public EvaluationContext {
     std::vector<LoopContext> loops;
     bool try_additive_loop(const IR::ForStatement *loop, cstring index);
     void runCollectionLoop(const IR::ForInStatement *loop);
-    void executeCallable(const IR::MethodCallExpression *mce, const IR::Node *callable,
+    void executeCallable(const IR::MethodCallExpression *mce, P4State::ResolvedCallable resolved,
                          bool packet_in);
 
     /***** Unimplemented *****/

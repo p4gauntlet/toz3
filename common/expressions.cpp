@@ -331,15 +331,13 @@ bool Z3Visitor::preorder(const IR::MethodCallExpression *mce) {
     if (evaluateSizeMethod(state, mce)) {
         return false;
     }
-    const IR::Node *callable = nullptr;
+    P4State::ResolvedCallable callable{};
     bool packet_in = false;
     const auto *arguments = mce->arguments;
-    auto arg_size = arguments->size();
 
     const auto *method_type = mce->method;
     if (const auto *path_expr = method_type->to<IR::PathExpression>()) {
-        auto path_identifier = mangle_name(path_expr->path->name.name, arg_size);
-        callable = state->resolve_callable(path_identifier, *arguments);
+        callable = state->resolve_callable(*path_expr->path, *arguments);
     } else if (const auto *member = method_type->to<IR::Member>()) {
         auto member_struct = get_member_struct(state, this, member);
         if (state->find_var(member_struct.main_member) != nullptr) {
@@ -366,7 +364,7 @@ bool Z3Visitor::preorder(const IR::MethodCallExpression *mce) {
         }
         if (const auto *decl = std::get_if<const IR::Method *>(&resolved_call)) {
             // We are retrieving a method from an extern object
-            callable = *decl;
+            callable = {*decl, 0};
         } else {
             throw InternalError("Unexpected method call member.");
         }
@@ -378,11 +376,11 @@ bool Z3Visitor::preorder(const IR::MethodCallExpression *mce) {
     return false;
 }
 
-void Z3Visitor::executeCallable(const IR::MethodCallExpression *mce, const IR::Node *callable,
-                                bool packet_in) {
+void Z3Visitor::executeCallable(const IR::MethodCallExpression *mce,
+                                P4State::ResolvedCallable resolved, bool packet_in) {
     const auto *arguments = mce->arguments;
     TypeSpecializer specializer(*state, *mce->typeArguments);
-    callable = callable->clone()->apply(specializer);
+    const auto *callable = resolved.declaration->clone()->apply(specializer);
 
     const IR::ParameterList *params = nullptr;
     const IR::TypeParameters *type_params = nullptr;
@@ -397,6 +395,8 @@ void Z3Visitor::executeCallable(const IR::MethodCallExpression *mce, const IR::N
         state->set_expr_result(allocate_instance<VoidResult>(state));
         return;
     }
+    // Arguments use the caller's scope. Calls in the body use the declaration's scope.
+    state->set_callable_parent(resolved.scope_depth);
     // Substitute into the declaration rather than shadowing caller-side type names.
     callable = callable->apply(TypeModifier(&inferred_types));
     // Switch based on the dynamic callable type. The visitor is too cumbersome.

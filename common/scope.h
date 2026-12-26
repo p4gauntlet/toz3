@@ -1,6 +1,7 @@
 #ifndef TOZ3_COMMON_SCOPE_H_
 #define TOZ3_COMMON_SCOPE_H_
 
+#include <cstddef>
 #include <map>      // std::map
 #include <utility>  // std::pair
 #include <vector>   // std::vector
@@ -14,6 +15,8 @@ class P4Scope {
     // maps of local values and types
     std::map<cstring, P4Declaration *> static_decls;
     std::map<cstring, std::vector<P4Declaration *>> overloads;
+    // Depth of the enclosing scope for callable lookup. Zero denotes the global scope.
+    size_t callable_parent = 0;
     VarMap var_map;
     std::map<cstring, const IR::Type *> type_map;
     bool is_returned = false;
@@ -26,6 +29,8 @@ class P4Scope {
 
  public:
     /****** STATIC DECLS ******/
+    size_t get_callable_parent() const { return callable_parent; }
+    void set_callable_parent(size_t depth) { callable_parent = depth; }
     P4Declaration *get_static_decl(cstring name) const {
         auto it = static_decls.find(name);
         if (it != static_decls.end()) {
