@@ -102,19 +102,39 @@ This check is source-directed: the target must preserve an observation where the
 
 **Tables.** Table contents are not generally known at compile time. Following the paper's approach, we use symbolic match values, action choices, and control-plane arguments. We interpret the selected actions and merge their effects under the corresponding conditions. This lets us compare table-related transformations without selecting a concrete control-plane configuration or representing every entry in a target's table.
 
-**Externs.** Each block starts with two empty histories. For an effectful method `f` with receiver `r`, incoming state `h` and inputs `a`, we compute `t = step_f(r, h, a)` and set `$extern_history` to `t`. The return value and each copy-out are separate uninterpreted functions of `t`. The same call in the same state produces the same results. Different inputs allow different results. A free function omits `r`.
+**Interpreting extern calls.** How do we determine whether a compiler pass preserves the behavior of a program if we do not know how the target implements its externs? Consider the following [P4 fragment](../tests/violated/extern_repeated_call/orig.p4):
 
-We evaluate arguments once in source order. The model reads the bound inputs in parameter order, including the original values of `inout` parameters. Each aggregate contributes its scalar fields and header validity. We mask fields of invalid headers. A receiver carries its instance path through copies and aliases. A symbolic array index selects among these handles.
+```p4
+bit<8> first = sample();
+bit<8> second = sample();
+x = first - second;
+```
 
-The second history, `$extern_calls`, records only the sequence of effectful methods and receivers. An extern can count invocations even if an argument is unspecified. With `--allow-undefined`, this observation lets us detect a [dropped call](../tests/violated/extern_stack_index) independently of the argument. Branches merge both histories like other variables, and we compare them along with the block outputs.
+Suppose a compiler pass [replaces the subtraction with zero](../tests/violated/extern_repeated_call/0.p4) and retains both calls. If we use the same symbolic variable for both return values, we conclude that the transformation is correct. However, `sample` could return the value of a counter and then increment it. In this case, the two calls return different values.
 
-`@noSideEffects` methods can read the state without advancing either history. `@pure` methods depend only on the receiver and inputs. Extern factories and `static_assert` run at compile time. Parser packet operations and `verify` keep their explicit models.
+In [§5.2 of the Gauntlet paper](https://www.usenix.org/system/files/osdi20-ruffy.pdf#page=9), we used a fresh Z3 variable for each return value. In ToZ3, we also want corresponding calls in the original and transformed programs to agree whenever they operate on the same state and inputs. We therefore model `sample` using two uninterpreted functions, one for the change in state and one for the return value. For the example above, we obtain the following functional representation:
 
-Both histories use 32-bit uninterpreted functions. We do not require distinct calls to have distinct results. The model can conflate overloads with the same name and flattened argument sorts. It relies on stable instance paths across checkpoints and abstracts constructor configuration. It can flag changes that a target permits, such as reordering independent methods or rewriting the format string and arguments of `log_msg` together.
+```text
+h1 = step_sample(0)
+h2 = step_sample(h1)
+x  = result_sample(h1) - result_sample(h2)
+```
 
-`packet_out.emit` records the bits of each valid, nonempty header in declaration order. The ordinary argument binding rules evaluate the argument once. An aggregate emission has the same effect as emitting its members in order. The model keeps header boundaries and uses the declared maximum width for `varbit` fields, so it cannot establish every equivalence between serialized byte streams.
+Z3 can now assign different values to `result_sample(h1)` and `result_sample(h2)` and thus find a counterexample to the transformation.
 
-These environment models determine which relationships between observations we preserve. A validation result is relative to those choices. For example, the packet-read model preserves consistency between identical reads, while the general extern model does not describe how a register's contents evolve across calls.
+More generally, we maintain a variable, `$extern_history`, that summarizes the effects of extern calls in a programmable block. We initialize it to zero. For a call `r.f(a)` that may have side effects, we update its value from `h` to `step_f(r, h, a)`, where `r` identifies the extern instance and `a` denotes the input values. We use a separate function of the updated state for the return value and for each `out` and `inout` parameter. A method marked `@noSideEffects` can read the state but leaves it unchanged. The result of a `@pure` method depends only on the instance and its inputs.
+
+We evaluate arguments once, from left to right, and supply their values in parameter order. We include the initial value of each `inout` parameter. For a header, we include its validity bit and mask its fields if the header is invalid.
+
+To distinguish extern instances, we use their paths. For example, in [this program](../tests/false_friends/extern_alias.p4), we instantiate the same control twice. Both instances call `shared.put` on the same object, `s`, but each calls `local.put` on a different object, `a.local` or `b.local`. For an array of externs, the index determines which instance we use.
+
+**Detecting a missing call.** Consider the call `record(stack[index].data)` on a [stack of two headers](../tests/violated/extern_stack_index). If `index` is 2, the value of `data` is unspecified. However, `record` may increment a counter irrespective of its argument. Since `$extern_history` depends on the argument, comparing this variable alone may cause us to miss the removal of the call with `--allow-undefined`.
+
+We therefore maintain a second variable, `$extern_calls`. For each extern call that may have side effects, we record the method and the instance on which we call it. This allows us to compare the sequence of calls independently of their arguments. We merge both variables at branches and include their final values in the output of the block.
+
+**Emitting headers.** P4 specifies the behavior of `packet_out.emit`. For example, suppose we call `packet.emit(h)` on a [struct with two headers](../tests/violated/emit_order/orig.p4), `first` and `second`. A compiler pass can replace this call with `packet.emit(h.first)` followed by `packet.emit(h.second)`. To validate this transformation, we evaluate the argument [once](../tests/false_friends/emit_aggregate.p4) and record the bits of each valid, nonempty header in `$extern_history` in declaration order. If a pass [reverses the order](../tests/violated/emit_order/0.p4), we can detect the error by choosing two valid headers with different data.
+
+**Limitations.** We use a 32-bit value for each history. Distinct sequences of calls may produce the same value. We also assume that the compiler preserves instance paths, omit constructor settings, and may conflate overloads with the same name and argument types after flattening. Conversely, we may report a false alarm if a target allows two calls to execute in either order or if a pass changes both the format string and the arguments of `log_msg` while preserving the printed message. For `emit`, we retain header boundaries and use the maximum width of `varbit` fields. Hence, two sequences of calls that produce the same packet may have different representations.
 
 ## Obtaining finite summaries for cycles
 
