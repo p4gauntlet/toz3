@@ -112,11 +112,21 @@ The paper motivates translation validation using P4's finite-state, finite-time 
 
 For ordinary loops, we use exact arithmetic summaries for supported additive patterns. Otherwise, we interpret iterations up to an implementation limit and report an unsupported feature if the limit is exceeded. We recognize nontermination only when restricted conditions make a repeated state sufficient evidence; seeing the same counter value alone is not enough.
 
-The parser uses a worklist. Forward paths merge before executing a common continuation, and back edges schedule another unfolding round. When every cycle consumes a finite header-stack slot and no operation can restore that capacity, remaining stack capacity provides a progress measure. This is a ranking-function argument that justifies an unfolding bound. An extraction somewhere in a cyclic component is insufficient if another cycle can bypass it.
+**Bounding parser cycles.** Consider a parser that extracts a header into the next element of a header stack on each traversal of a cycle. If the stack has four elements, at most four extractions can succeed. An attempt to extract a fifth header causes the parser to reject the packet. More generally, we can bound the number of successful traversals by the remaining capacity of the stacks if every cycle consumes at least one slot and no operation can restore a slot. An extraction on one path through the parser does not suffice if another path can traverse the cycle without performing the extraction.
 
-Without a stack bound, the interpreter normally stops after eight rounds. If the same state is the only pending job in consecutive rounds, the interpreter checks the concrete bit-vector variable used by its `select`. It allows one more round if the distance to the nearest constant `accept` or `reject` key has decreased and fits within the remaining budget of 64 rounds. The interpreter checks progress again on each round. It executes the full body and transition, including packet reads that may reject. This policy limits the cost of exploring a cycle without assuming that the counter will continue to make progress.
+**Handling parsers without a stack bound.** Consider [two parsers](../tests/violated/parser_counter) that advance the packet cursor by one byte and increment a counter on each iteration. The [first parser](../tests/violated/parser_counter/orig.p4) accepts when the counter reaches 12 and the [second](../tests/violated/parser_counter/0.p4) when it reaches 13. A 12-byte packet suffices to distinguish the two programs. The first parser accepts the packet, whereas the second rejects it with `PacketTooShort`. If we stop interpreting both parsers after eight iterations, we miss this difference.
 
-Paths that exceed the budget reject with `ParserTimeout`, preserve their state, and produce a warning. Proven stack bounds are independent of these limits.
+To decide when to continue interpreting a parser, we use the values that we already store in the parser's worklist. In each round, we merge paths that reach a common state and defer transitions along back edges to the next round. In our example, the only state on the worklist at the start of each subsequent round is `again`. After seven and eight iterations, the values of `count` are 7 and 8. Thus, for the first parser, the distance to the `accept` case in `select(count)` decreases from 5 to 4.
+
+After eight rounds, we allow one additional round if the following conditions hold:
+
+1. The same state is the only state on the worklist at the start of two consecutive rounds.
+2. The state selects on a single bit-vector variable with a concrete value. Its distance to the nearest constant case leading to `accept` or `reject` has decreased.
+3. This distance does not exceed the number of rounds remaining before we reach the limit of 64 rounds.
+
+We repeat this check after each additional round. Since we compare distances, we can also handle a [parser that counts down by two](../tests/violated/parser_counter/1.p4).
+
+Progress in one round does not guarantee that the parser will terminate. We therefore interpret each transition, including the check that the packet contains enough bytes. When we reach the execution limit, we issue a warning and reject the remaining paths with `ParserTimeout`, preserving the state of each path at that point. The limits of eight and 64 rounds apply only when we cannot derive a bound from the header stacks.
 
 ## Interpreting programs before and after lowering
 
