@@ -210,11 +210,10 @@ bool Z3Visitor::preorder(const IR::P4Table *t) {
     return false;
 }
 
-cstring Z3Visitor::instance_name(const IR::Declaration *decl) const {
+cstring Z3Visitor::instance_name(const auto *decl) const {
     // P4C preserves the instance path in @name when inlining a control.
     // ToZ3 also reads checkpoints before the annotation parser has run.
-    const auto *anno =
-        decl->checkedTo<IR::IAnnotated>()->getAnnotation(IR::Annotation::nameAnnotation);
+    const auto *anno = decl->getAnnotation(IR::Annotation::nameAnnotation);
     const auto name = anno != nullptr && anno->needsParsing() && anno->getUnparsed().size() == 1
                           ? anno->getUnparsed().at(0)->text
                           : decl->externalName();

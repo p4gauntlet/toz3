@@ -177,12 +177,13 @@ void P4TableInstance::apply(EvaluationContext *visitor, const IR::Vector<IR::Arg
         if (cond.is_false()) {
             return;
         }
-        const auto name = call ? call->method->toString() : P4CoreLibrary::instance().noAction.name;
+        const auto name =
+            call != nullptr ? call->method->toString() : P4CoreLibrary::instance().noAction.name;
         const auto [it, inserted] = actions.emplace(name, cond);
         if (!inserted) {
             it->second = it->second || cond;
         }
-        if (!call) {
+        if (call == nullptr) {
             all_exited = false;
             return;
         }
@@ -190,17 +191,16 @@ void P4TableInstance::apply(EvaluationContext *visitor, const IR::Vector<IR::Arg
         state->push_forward_cond(cond);
         visitor->evaluate(call);
         state->pop_forward_cond();
-        const auto exited = state->has_exited();
-        if (!exited) {
+        if (!state->has_exited()) {
             all_exited = false;
-            if (lookup == Lookup::Hit) {
-                action_vars.emplace_back(cond, state->get_vars());
+            if (lookup == Lookup::Miss) {
+                // Merge the hit branches into the state left by the default action.
+                return;
             }
+            action_vars.emplace_back(cond, state->get_vars());
         }
         state->set_exit(false);
-        if (lookup == Lookup::Hit || exited) {
-            state->restore_vars(old_vars);
-        }
+        state->restore_vars(old_vars);
     };
 
     const auto prefix = "$table."_cs + table_props.table_name;
@@ -231,7 +231,7 @@ void P4TableInstance::apply(EvaluationContext *visitor, const IR::Vector<IR::Arg
     const auto new_hit = matched.simplify();
     // All misses use the same default arguments, independent of the key.
     const auto *fallback = table_props.default_action;
-    if (fallback) {
+    if (fallback != nullptr) {
         fallback = bindAction(state, fallback, prefix + ".default", z3::expr_vector(ctx));
     }
     run(fallback, (!new_hit).simplify(), Lookup::Miss);
