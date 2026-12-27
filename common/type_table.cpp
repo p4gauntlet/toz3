@@ -1,24 +1,20 @@
 #include <z3++.h>
 
-#include <absl/strings/str_cat.h>
-
 #include <algorithm>
+#include <bit>
 #include <cstddef>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "evaluation_context.h"
-#include "ir/id.h"
-#include "ir/indexed_vector.h"
-#include "ir/ir-generated.h"
+#include "frontends/p4/coreLibrary.h"
 #include "ir/ir.h"
 #include "ir/vector.h"
-#include "ir/visitor.h"
 #include "lib/cstring.h"
 #include "lib/exceptions.h"
 #include "lib/iterator_range.h"
-#include "lib/ordered_map.h"
 #include "state.h"
 #include "toz3/common/type_base.h"
 #include "toz3/common/type_simple.h"
@@ -26,12 +22,6 @@
 #include "type_complex.h"
 
 namespace P4::ToZ3 {
-/***
-===============================================================================
-P4TableInstance
-===============================================================================
-***/
-
 namespace {
 const IR::MethodCallExpression *actionCall(const IR::Expression *expression) {
     if (const auto *call = expression->to<IR::MethodCallExpression>()) {
@@ -42,168 +32,80 @@ const IR::MethodCallExpression *actionCall(const IR::Expression *expression) {
     }
     P4C_UNIMPLEMENTED("Unsupported action %s of type %s", expression, expression->node_type_name());
 }
-}  // namespace
 
-void process_table_properties(const IR::P4Table *p4t, TableProperties *table_props) {
-    if (const auto *key_prop = p4t->getKey()) {
-        for (const auto *ke : key_prop->keyElements) {
-            table_props->keys.push_back(ke);
+const IR::P4Action *resolveAction(P4State *state, const IR::MethodCallExpression *call) {
+    const auto *path = call->method->checkedTo<IR::PathExpression>()->path;
+    const auto resolved = state->resolve_callable(*path, *call->arguments);
+    return resolved.declaration->checkedTo<IR::P4Action>();
+}
+
+TableProperties tableProperties(P4State *state, const IR::P4Table *table, cstring path) {
+    TableProperties properties;
+    properties.table_name = path;
+    properties.immutable = table->hasAnnotation(IR::Annotation::hiddenAnnotation);
+    if (const auto *key = table->getKey()) {
+        for (const auto *element : key->keyElements) {
+            properties.keys.push_back(element);
         }
     }
-    if (const auto *action_list = p4t->getActionList()) {
-        for (const auto *act : action_list->actionList) {
-            if (act->hasAnnotation("defaultonly"_cs)) {
-                continue;
+    if (const auto *actions = table->getActionList()) {
+        // A pass may reorder the action list. Use the unqualified names because
+        // LocalizeAllActions moves global actions into the enclosing control.
+        std::vector<std::pair<cstring, const IR::MethodCallExpression *>> choices;
+        for (const auto *action : actions->actionList) {
+            if (!action->hasAnnotation(IR::Annotation::defaultOnlyAnnotation)) {
+                const auto *call = actionCall(action->expression);
+                const auto *decl = resolveAction(state, call);
+                choices.emplace_back(infer_name(decl, decl->name.name), call);
             }
-            table_props->actions.push_back(actionCall(act->expression));
+        }
+        std::stable_sort(choices.begin(), choices.end(),
+                         [](const auto &a, const auto &b) { return a.first < b.first; });
+        for (const auto &choice : choices) {
+            properties.actions.push_back(choice.second);
         }
     }
-    if (const auto *default_expr = p4t->getDefaultAction()) {
-        // resolve a default action
-        table_props->default_action = actionCall(default_expr);
+    if (const auto *action = table->getDefaultAction()) {
+        properties.default_action = actionCall(action);
     }
-    if (const auto *entries = p4t->getEntries()) {
-        // If the entries properties is constant it means the entries are fixed
-        // We cannot add or remove table entries
-        table_props->immutable = p4t->properties->getProperty("entries"_cs)->isConstant;
+    if (const auto *entries = table->getEntries()) {
+        const auto *property =
+            table->properties->getProperty(IR::TableProperties::entriesPropertyName);
+        properties.immutable |= property->isConstant;
         for (const auto *entry : entries->entries) {
-            table_props->entries.emplace_back(entry->getKeys(), actionCall(entry->getAction()));
+            properties.entries.push_back(
+                {entry->getKeys(), actionCall(entry->getAction()), entry->isConst});
         }
     }
+    return properties;
 }
 
-P4TableInstance::P4TableInstance(P4State *state, const IR::P4Table *p4t)
-    : P4Declaration(p4t), state(state), hit(state->get_z3_ctx()->bool_val(false)) {
-    members.insert({"action_run"_cs, this});
-    members.insert({"hit"_cs, allocate_instance<Z3Bitvector>(state, state, &BOOL_TYPE, hit)});
-    members.insert({"miss"_cs, allocate_instance<Z3Bitvector>(state, state, &BOOL_TYPE, !hit)});
-    cstring apply_str = mangle_name(cstring("apply"), p4t->getApplyParameters()->size());
-    add_function(apply_str, [this](EvaluationContext *visitor,
-                                   const IR::Vector<IR::Argument> *args) { apply(visitor, args); });
-
-    table_props.table_name = infer_name(p4t, p4t->name.name);
-    // We first collect all the necessary properties
-    process_table_properties(p4t, &table_props);
-    // Also check if the table is invisible to the control plane.
-    // This also implies that it cannot be modified.
-    table_props.immutable = p4t->hasAnnotation(IR::Annotation::hiddenAnnotation);
+// The action list supplies the data-plane arguments. The selected entry supplies
+// the remaining arguments, which can differ even for two entries with the same action.
+const IR::MethodCallExpression *bindAction(P4State *state, const IR::MethodCallExpression *call,
+                                           cstring prefix, const z3::expr_vector &key) {
+    const auto *params = resolveAction(state, call)->getParameters();
+    const auto supplied = call->arguments->size();
+    if (supplied == params->size()) {
+        return call;
+    }
+    auto *args = call->arguments->clone();
+    for (size_t i = supplied; i < params->size(); ++i) {
+        const auto *param = params->getParameter(i);
+        BUG_CHECK(param->direction == IR::Direction::None, "Missing argument for %1%", param);
+        const auto arg = prefix + "." + std::to_string(i - supplied);
+        state->declare_var(arg, state->gen_result(arg, param->type, key), param->type);
+        args->push_back(new IR::Argument(param->name, new IR::PathExpression(arg)));
+    }
+    return new IR::MethodCallExpression(call->method, args);
 }
 
-P4TableInstance::P4TableInstance(P4State *state, const IR::StatOrDecl *decl, const z3::expr &hit,
-                                 TableProperties table_props)
-    : P4Declaration(decl), state(state), hit(hit), table_props(std::move(table_props)) {
-    members.insert({"action_run"_cs, this});
-    members.insert({"hit"_cs, allocate_instance<Z3Bitvector>(state, state, &BOOL_TYPE, hit)});
-    members.insert({"miss"_cs, allocate_instance<Z3Bitvector>(state, state, &BOOL_TYPE, !hit)});
-    cstring apply_str = "apply"_cs;
-    if (const auto *table = decl->to<IR::P4Table>()) {
-        apply_str = mangle_name(apply_str, table->getApplyParameters()->size());
-    }
-    add_function(apply_str, [this](EvaluationContext *visitor,
-                                   const IR::Vector<IR::Argument> *args) { apply(visitor, args); });
-}
-
-z3::expr compute_table_hit(EvaluationContext *visitor, P4State *state, cstring table_name,
-                           const std::vector<const IR::KeyElement *> &keys,
-                           std::vector<const P4Z3Instance *> *evaluated_keys) {
-    auto *ctx = state->get_z3_ctx();
-    z3::expr hit = ctx->bool_val(false);
-    for (std::size_t idx = 0; idx < keys.size(); ++idx) {
-        const auto *key = keys.at(idx);
-        // TODO: Actually look up the match type here. Not sure why needed...
-        visitor->evaluate(key->expression);
-        const auto *key_eval = state->copy_expr_result();
-        evaluated_keys->push_back(key_eval);
-        const auto *val_container = key_eval->to<ValContainer>();
-        BUG_CHECK(val_container,
-                  "Key type %s not "
-                  "supported for tables.",
-                  key_eval->get_static_type());
-        cstring key_name = absl::StrCat(table_name.string_view(), "_table_key_", idx);
-        const auto key_eval_z3 = val_container->get_val()->simplify();
-        const auto key_z3_sort = key_eval_z3.get_sort();
-        const auto key_match = ctx->constant(key_name.c_str(), key_z3_sort);
-        // It is actually possible to use a variety of types as key.
-        // So we have to stay generic and produce a corresponding variable.
-        cstring key_string = key->matchType->toString();
-        if (key_string == "exact") {
-            hit = hit || (key_eval_z3 == key_match);
-        } else if (key_string == "lpm") {
-            cstring mask_name = absl::StrCat(table_name.string_view(), "_table_lpm_key_", idx);
-            const auto mask_var = ctx->constant(mask_name.c_str(), key_z3_sort);
-            auto max_return =
-                ctx->bv_val(get_max_bv_val(key_z3_sort.bv_size()).c_str(), key_z3_sort.bv_size());
-            auto lpm_mask = z3::shl(max_return, mask_var).simplify();
-            hit = hit || (key_eval_z3 & lpm_mask) == (key_match & lpm_mask);
-        } else if (key_string == "ternary") {
-            cstring mask_name = absl::StrCat(table_name.string_view(), "_table_ternary_key_", idx);
-            const auto mask_var = ctx->constant(mask_name.c_str(), key_z3_sort);
-            hit = hit || (key_eval_z3 & mask_var) == (key_match & mask_var);
-        } else if (key_string == "range") {
-            cstring min_name = absl::StrCat(table_name.string_view(), "_table_min_", idx);
-            cstring max_name = absl::StrCat(table_name.string_view(), "_table_max_", idx);
-            auto *min_key = state->gen_instance(min_name, key_eval->get_p4_type());
-            auto *max_key = state->gen_instance(max_name, key_eval->get_p4_type());
-            hit = hit ||
-                  ((*min_key < *max_key) && (*min_key <= *key_eval) && (*key_eval <= *max_key));
-        } else if (key_string == "optional" || key_string == "selector") {
-            // TODO: Not sure what to do with these?
-        } else {
-            P4C_UNIMPLEMENTED("Match type %s not implemented for table keys.", key_string);
-        }
-    }
-    return hit;
-}
-
-void handle_table_action(EvaluationContext *visitor, P4State *state,
-                         const IR::MethodCallExpression *act, cstring action_label) {
-    const IR::Expression *call_name = nullptr;
-    IR::Vector<IR::Argument> ctrl_args;
-    const IR::ParameterList *method_params = nullptr;
-
-    if (const auto *path = act->method->to<IR::PathExpression>()) {
-        call_name = path;
-        cstring identifier_path = path->path->name + std::to_string(act->arguments->size());
-        const auto *action_decl = state->get_static_decl(identifier_path);
-        if (const auto *action = action_decl->get_decl()->to<IR::P4Action>()) {
-            method_params = action->getParameters();
-        } else {
-            BUG("Unexpected action call %s of type %s in table.", action_decl->get_decl(),
-                action_decl->get_decl()->node_type_name());
-        }
-    } else {
-        P4C_UNIMPLEMENTED("Unsupported action %s of type %s", act, act->method->node_type_name());
-    }
-    for (const auto &arg : *act->arguments) {
-        ctrl_args.push_back(arg);
-    }
-    // At this stage, we synthesize control plane arguments
-    // TODO: Simplify this.
-    auto args_len = act->arguments->size();
-    auto ctrl_idx = 0;
-    for (size_t idx = 0; idx < method_params->size(); ++idx) {
-        const auto *param = method_params->getParameter(idx);
-        if (args_len <= idx && param->direction == IR::Direction::None) {
-            cstring arg_name = action_label + std::to_string(ctrl_idx);
-            auto *ctrl_arg = state->gen_instance(arg_name, param->type);
-            // TODO: This is a bug waiting to happen. How to handle fresh
-            // arguments and their source?
-            state->declare_var(arg_name, ctrl_arg, param->type);
-            ctrl_args.push_back(new IR::Argument(new IR::PathExpression(arg_name)));
-            ctrl_idx++;
-        }
-    }
-
-    const auto *action_with_ctrl_args = new IR::MethodCallExpression(call_name, &ctrl_args);
-    visitor->evaluate(action_with_ctrl_args);
-}
-
-z3::expr P4TableInstance::produce_const_match(EvaluationContext *visitor,
-                                              std::vector<const P4Z3Instance *> *evaluated_keys,
-                                              const IR::ListExpression *entry_keys) const {
+z3::expr matchesEntry(EvaluationContext *visitor, P4State *state,
+                      const std::vector<const P4Z3Instance *> &keys,
+                      const IR::ListExpression *entry_keys) {
     z3::expr match = state->get_z3_ctx()->bool_val(true);
-    for (size_t idx = 0; idx < evaluated_keys->size(); ++idx) {
-        const auto *key_eval = evaluated_keys->at(idx);
+    for (size_t idx = 0; idx < keys.size(); ++idx) {
+        const auto *key_eval = keys.at(idx);
         const auto *c_key = entry_keys->components.at(idx);
         if (c_key->is<IR::DefaultExpression>()) {
             continue;
@@ -227,99 +129,120 @@ z3::expr P4TableInstance::produce_const_match(EvaluationContext *visitor,
     }
     return match;
 }
+}  // namespace
+
+P4TableInstance::P4TableInstance(P4State *state, const IR::P4Table *table, cstring path)
+    : P4TableInstance(state, table, state->get_z3_ctx()->bool_val(false),
+                      tableProperties(state, table, path)) {}
+
+P4TableInstance::P4TableInstance(P4State *state, const IR::StatOrDecl *decl, const z3::expr &hit,
+                                 TableProperties table_props)
+    : P4Declaration(decl), state(state), hit(hit), table_props(std::move(table_props)) {
+    members.insert({"action_run"_cs, this});
+    members.insert({"hit"_cs, allocate_instance<Z3Bitvector>(state, state, &BOOL_TYPE, hit)});
+    members.insert({"miss"_cs, allocate_instance<Z3Bitvector>(state, state, &BOOL_TYPE, !hit)});
+    cstring apply_str = "apply"_cs;
+    if (const auto *table = decl->to<IR::P4Table>()) {
+        apply_str = mangle_name(apply_str, table->getApplyParameters()->size());
+    }
+    add_function(apply_str, [this](EvaluationContext *visitor,
+                                   const IR::Vector<IR::Argument> *args) { apply(visitor, args); });
+}
+
 void P4TableInstance::apply(EvaluationContext *visitor, const IR::Vector<IR::Argument> *args) {
-    auto *ctx = state->get_z3_ctx();
-    const auto *table_decl = get_decl()->checkedTo<IR::P4Table>();
-    const auto *params = table_decl->getApplyParameters();
-    const auto *type_params = table_decl->getApplyMethodType()->getTypeParameters();
+    auto &ctx = *state->get_z3_ctx();
+    const auto *table = get_decl()->checkedTo<IR::P4Table>();
+    const auto *params = table->getApplyParameters();
+    const auto *type_params = table->getApplyMethodType()->getTypeParameters();
     const ParamInfo param_info = {*params, *args, *type_params, {}};
     state->copy_in(visitor, param_info);
 
-    std::vector<const P4Z3Instance *> evaluated_keys;
-    z3::expr new_hit =
-        compute_table_hit(visitor, state, table_props.table_name, table_props.keys, &evaluated_keys)
-            .simplify();
-
-    if (table_props.immutable) {
-        new_hit = ctx->bool_val(false);
-        for (const auto &entry : table_props.entries) {
-            new_hit = new_hit || produce_const_match(visitor, &evaluated_keys, entry.first);
-        }
-        new_hit = new_hit.simplify();
+    // Key expressions may have side effects, and the action may modify a key field.
+    std::vector<const P4Z3Instance *> values;
+    z3::expr_vector key(ctx);
+    for (const auto *element : table_props.keys) {
+        visitor->evaluate(element->expression);
+        const auto *value = state->copy_expr_result();
+        values.push_back(value);
+        key.push_back(*value->checkedTo<ValContainer>()->get_val());
     }
 
     std::vector<std::pair<z3::expr, VarMap>> action_vars;
-    bool has_exited = true;
-
-    z3::expr matches = state->get_z3_ctx()->bool_val(false);
-    // Skip all of this if we do not even match
-    if (!new_hit.is_false()) {
-        uint64_t idx = 0;
-        // First the constant entries
-        for (const auto &entry : table_props.entries) {
-            const auto *keys = entry.first;
-            const auto *action = entry.second;
-            auto key_match = produce_const_match(visitor, &evaluated_keys, keys);
-            auto cond = new_hit && (key_match);
-            auto old_vars = state->clone_vars();
-            state->push_forward_cond(cond);
-            auto action_label = table_props.table_name + std::to_string(idx);
-            handle_table_action(visitor, state, action, action_label);
-            state->pop_forward_cond();
-            auto call_has_exited = state->has_exited();
-            if (!call_has_exited) {
+    std::map<cstring, z3::expr> actions;
+    bool all_exited = true;
+    // Use the same guards for action_run and the effects of executing each action.
+    enum class Lookup { Hit, Miss };
+    const auto run = [&](const IR::MethodCallExpression *call, const z3::expr &cond,
+                         Lookup lookup) {
+        if (cond.is_false()) {
+            return;
+        }
+        const auto name = call ? call->method->toString() : P4CoreLibrary::instance().noAction.name;
+        const auto [it, inserted] = actions.emplace(name, cond);
+        if (!inserted) {
+            it->second = it->second || cond;
+        }
+        if (!call) {
+            all_exited = false;
+            return;
+        }
+        auto old_vars = state->clone_vars();
+        state->push_forward_cond(cond);
+        visitor->evaluate(call);
+        state->pop_forward_cond();
+        const auto exited = state->has_exited();
+        if (!exited) {
+            all_exited = false;
+            if (lookup == Lookup::Hit) {
                 action_vars.emplace_back(cond, state->get_vars());
             }
-            has_exited = has_exited && call_has_exited;
-            state->set_exit(false);
-            state->restore_vars(old_vars);
-            matches = matches || cond;
-            idx++;
         }
-        // Then the actions
-        if (!table_props.immutable) {
-            auto table_action_name = table_props.table_name + "action_idx";
-            auto table_action = ctx->int_const(table_action_name.c_str());
-            for (const auto *action : table_props.actions) {
-                auto cond = new_hit && (table_action == state->get_z3_ctx()->int_val(idx));
-                auto old_vars = state->clone_vars();
-                state->push_forward_cond(cond);
-                auto action_label = table_props.table_name + std::to_string(idx);
-                handle_table_action(visitor, state, action, action_label);
-                state->pop_forward_cond();
-                auto call_has_exited = state->has_exited();
-                if (!call_has_exited) {
-                    action_vars.emplace_back(cond, state->get_vars());
-                }
-                has_exited = has_exited && call_has_exited;
-                state->set_exit(false);
-                state->restore_vars(old_vars);
-                matches = matches || cond;
-                idx++;
-            }
-        }
-    }
-
-    if (table_props.default_action != nullptr) {
-        auto old_vars = state->clone_vars();
-        state->push_forward_cond(!new_hit || !matches);
-        auto action_label = table_props.table_name + "default";
-        handle_table_action(visitor, state, table_props.default_action, action_label);
-        state->pop_forward_cond();
-        if (state->has_exited()) {
+        state->set_exit(false);
+        if (lookup == Lookup::Hit || exited) {
             state->restore_vars(old_vars);
         }
-    }
-    state->set_exit(has_exited && state->has_exited());
+    };
 
-    for (auto &action_var : Util::iterator_range(action_vars).reverse()) {
-        state->merge_vars(action_var.first, action_var.second);
+    const auto prefix = "$table."_cs + table_props.table_name;
+    auto matched = ctx.bool_val(false);
+    for (const auto &entry : table_props.entries) {
+        auto match = matchesEntry(visitor, state, values, entry.keys);
+        if (!table_props.immutable && !entry.is_const) {
+            // The control plane can replace the initial contents of a mutable table.
+            match = match && ctx.bool_const((prefix + ".initial").c_str());
+        }
+        run(entry.action, (match && !matched).simplify(), Lookup::Hit);
+        matched = matched || match;
+    }
+
+    const auto count = table_props.actions.size();
+    if (!table_props.immutable && !key.empty() && count != 0) {
+        // The same table and key select the same action across applications and
+        // compiler snapshots. Codes outside the action list denote a miss.
+        const auto width = std::bit_width(count);
+        const auto choice = applyFunction(prefix + ".action", key, ctx.bv_sort(width));
+        for (size_t i = 0; i < count; ++i) {
+            const auto cond = !matched && choice == ctx.bv_val(i, width);
+            const auto label = prefix + ".arg." + std::to_string(i);
+            run(bindAction(state, table_props.actions[i], label, key), cond, Lookup::Hit);
+        }
+        matched = matched || z3::ult(choice, ctx.bv_val(count, width));
+    }
+    const auto new_hit = matched.simplify();
+    // All misses use the same default arguments, independent of the key.
+    const auto *fallback = table_props.default_action;
+    if (fallback) {
+        fallback = bindAction(state, fallback, prefix + ".default", z3::expr_vector(ctx));
+    }
+    run(fallback, (!new_hit).simplify(), Lookup::Miss);
+    state->set_exit(all_exited);
+    for (auto &branch : Util::iterator_range(action_vars).reverse()) {
+        state->merge_vars(branch.first, branch.second);
     }
     auto *result =
         allocate_instance<P4TableInstance>(state, state, get_decl(), new_hit, table_props);
-    result->evaluated_keys = evaluated_keys;
+    result->action_matches = std::move(actions);
     state->set_expr_result(result);
-
     state->copy_out();
 }
 }  // namespace P4::ToZ3
