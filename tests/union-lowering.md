@@ -33,7 +33,7 @@ member is valid, and that assigning an invalid header to a union member has the
 same effect. Whole-union assignment instead copies the entire state. Consequently,
 an unconditional sequence of member assignments is not equivalent to a union copy.
 
-## Interpreter-reported passes and affected samples
+## Interpreter-reported passes at P4C `54eb2f5607`
 
 `MidEnd_18_CopyStructures` expands the union copy into member assignments. This
 is the first failing transition for `pna-dpdk-header-union-stack` and
@@ -52,9 +52,14 @@ is the first failing transition for `pna-dpdk-header-union-stack` and
 - Some union parameters and stacks remain union-typed while the pass inserts
   sibling invalidations. This affects `invalid-union` and `issue561-4/5/6-bmv2`.
 
-Only these affected samples are expected failures. There is no pass-wide
-exclusion: other union samples, including `union-bmv2`, `union-valid-bmv2`, and
-`psa-dpdk-header-union-typedef`, are checked normally.
+## Compiler fixes
+
+[P4C #5865](https://github.com/p4lang/p4c/pull/5865) invalidates sibling
+headers after extraction. [P4C #6011](https://github.com/p4lang/p4c/pull/6011)
+preserves validity when writing a field. The core and PNA variants of
+`invalid-hdr-warnings5` and the BMv2 samples `issue561-4`, `issue561-5`, and
+`issue561-6` now validate. The two `invalid-hdr-warnings6` variants still fail.
+We track the remaining failures individually in [CMakeLists.txt](../CMakeLists.txt).
 
 ## Reproduction
 
@@ -68,6 +73,9 @@ From the P4C build directory, substitute any fixture name from the table:
   --dump-dir union-dumps ../extensions/toz3/tests/violated/union_extract/orig.p4
 ```
 
-Both commands should return 20. Interpreter unit tests verify the implemented
+The first command still returns 20 because it compares the saved programs.
+At P4C `01eb23a2`, the second command returns 0 for `union_extract`,
+`union_field_write`, and `union_retained_type`, and 20 for `union_copy` and
+`union_invalidate`. Interpreter unit tests verify the implemented
 validity rules, copy isolation, path merging, and preservation of the prior union
 member when extraction fails on a short packet.
