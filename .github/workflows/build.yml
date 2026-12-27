@@ -9,8 +9,6 @@ on:
     branches: [master]
 jobs:
   build-with-clang-tidy:
-    # Re-enable after P4C merges the constructor-validation change.
-    if: ${{ false }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
