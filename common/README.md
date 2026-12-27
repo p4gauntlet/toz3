@@ -128,7 +128,7 @@ We evaluate arguments once, from left to right, and supply their values in param
 
 To distinguish extern instances, we use their paths. For example, in [this program](../tests/false_friends/extern_alias.p4), we instantiate the same control twice. Both instances call `shared.put` on the same object, `s`, but each calls `local.put` on a different object, `a.local` or `b.local`. For an array of externs, the index determines which instance we use.
 
-**Detecting a missing call.** Consider the call `record(stack[index].data)` on a [stack of two headers](../tests/violated/extern_stack_index). If `index` is 2, the value of `data` is unspecified. However, `record` may increment a counter irrespective of its argument. Since `$extern_history` depends on the argument, comparing this variable alone may cause us to miss the removal of the call with `--allow-undefined`.
+**Detecting a missing call.** Consider the call `record(stack[index].data)` on a [stack of two headers](../tests/violated/extern_stack_index/orig.p4). If `index` is 2, the value of `data` is unspecified. However, `record` may increment a counter irrespective of its argument. Since `$extern_history` depends on the argument, comparing this variable alone may cause us to miss [the removal of the call](../tests/violated/extern_stack_index/0.p4) with `--allow-undefined`.
 
 We therefore maintain a second variable, `$extern_calls`. For each extern call that may have side effects, we record the method and the instance on which we call it. This allows us to compare the sequence of calls independently of their arguments. We merge both variables at branches and include their final values in the output of the block.
 
