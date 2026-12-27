@@ -33,7 +33,7 @@ std::vector<cstring> initializeParser(P4State *state, const IR::Type *resolved_t
         unsigned packet_inputs = 0;
         for (const auto *parameter : *params) {
             const auto *type = state->resolve_type(parameter->type)->to<IR::Type_Extern>();
-            if (type && type->name == P4CoreLibrary::instance().packetIn.name) {
+            if (type != nullptr && type->name == P4CoreLibrary::instance().packetIn.name) {
                 ++packet_inputs;
             }
         }

@@ -1222,9 +1222,12 @@ ControlInstance
 ===============================================================================
 ***/
 
-ControlInstance::ControlInstance(P4State *state, const IR::Type *decl,
-                                 const VarMap &input_const_args, cstring path)
-    : P4Z3Instance(decl), state(state), resolved_const_args(input_const_args), instance_path(path) {
+ControlInstance::ControlInstance(P4State *state, const IR::Type *decl, VarMap input_const_args,
+                                 cstring path)
+    : P4Z3Instance(decl),
+      state(state),
+      resolved_const_args(std::move(input_const_args)),
+      instance_path(path) {
     const auto *params = decl->checkedTo<IR::IApply>()->getApplyParameters();
     auto num_params = 0;
     auto num_optional_params = 0;

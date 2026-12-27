@@ -76,7 +76,7 @@ z3::expr argument(P4State *state, const IR::Method *method, unsigned index) {
 // This gives an aggregate emit and its expansion the same observable effects.
 z3::expr emitHeaders(const StructBase &value, z3::expr history) {
     const auto *header = value.to<HeaderInstance>();
-    if (!header) {
+    if (header == nullptr) {
         for (const auto &member : *value.get_member_map()) {
             history = emitHeaders(*member.second->checkedTo<StructBase>(), history);
         }

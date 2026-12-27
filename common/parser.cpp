@@ -568,18 +568,18 @@ std::optional<big_int> exitDistance(const P4State *state, const ParserJob &job) 
     const auto *select = loop->selectExpression == nullptr
                              ? nullptr
                              : loop->selectExpression->to<IR::SelectExpression>();
-    if (!select || select->select->size() != 1) {
+    if (select == nullptr || select->select->size() != 1) {
         return std::nullopt;
     }
     const auto *counter = select->select->components.front()->to<IR::PathExpression>();
-    if (!counter || counter->path->absolute) {
+    if (counter == nullptr || counter->path->absolute) {
         return std::nullopt;
     }
     const auto entry = job.variables.find(counter->path->name);
     const auto *value =
         entry != job.variables.end() ? entry->second.first->to<Z3Bitvector>() : nullptr;
     std::string numeral;
-    if (!value || !value->get_val()->is_bv() ||
+    if (value == nullptr || !value->get_val()->is_bv() ||
         !z3::bv2int(*value->get_val(), value->bv_is_signed()).simplify().is_numeral(numeral)) {
         return std::nullopt;
     }
@@ -588,8 +588,10 @@ std::optional<big_int> exitDistance(const P4State *state, const ParserJob &job) 
     for (const auto *branch : select->selectCases) {
         const auto target = branch->state->path->name;
         const auto *key = branch->keyset->to<IR::Constant>();
-        if (key && (target == IR::ParserState::accept || target == IR::ParserState::reject)) {
-            const big_int distance = abs(key->value - current);
+        if (key != nullptr &&
+            (target == IR::ParserState::accept || target == IR::ParserState::reject)) {
+            const big_int distance =
+                key->value < current ? current - key->value : key->value - current;
             if (!nearest || distance < *nearest) {
                 nearest = distance;
             }

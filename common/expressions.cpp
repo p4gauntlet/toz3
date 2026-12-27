@@ -251,7 +251,7 @@ void appendInput(z3::expr_vector *inputs, const P4Z3Instance &value, const z3::e
     if (const auto *scalar = value.to<ValContainer>()) {
         const auto &v = *scalar->get_val();
         // A whole invalid header exposes its validity but none of its field values.
-        inputs->push_back(valid ? z3::ite(*valid, v, zeroValue(v)) : v);
+        inputs->push_back(valid != nullptr ? z3::ite(*valid, v, zeroValue(v)) : v);
     } else if (const auto *ext = value.to<ExternInstance>()) {
         inputs->push_back(ext->get_handle());
     } else {
@@ -268,14 +268,15 @@ void appendInput(z3::expr_vector *inputs, const P4Z3Instance &value, const z3::e
 P4Z3Instance *modelExtern(P4State *state, const IR::Method *m, const ExternInstance *receiver) {
     const auto method_name = infer_name(m, m->name.name);
     const auto *method_type = state->resolve_type(m->type->returnType);
-    const auto prefix = receiver ? "$extern." + receiver->type()->name.name + "." + method_name
-                                 : "$extern." + method_name;
+    const auto prefix = receiver != nullptr
+                            ? "$extern." + receiver->type()->name.name + "." + method_name
+                            : "$extern." + method_name;
     auto &ctx = *state->get_z3_ctx();
     const auto *factory = method_type->to<IR::Type_Extern>();
-    const bool pure = factory || m->hasAnnotation(IR::Annotation::pureAnnotation);
+    const bool pure = factory != nullptr || m->hasAnnotation(IR::Annotation::pureAnnotation);
     const bool effectful = !pure && !m->hasAnnotation(IR::Annotation::noSideEffectsAnnotation);
     z3::expr_vector inputs(ctx);
-    if (receiver) {
+    if (receiver != nullptr) {
         inputs.push_back(receiver->get_handle());
     }
     if (effectful) {
@@ -299,7 +300,7 @@ P4Z3Instance *modelExtern(P4State *state, const IR::Method *m, const ExternInsta
             appendInput(&inputs, *state->get_var(param->name), nullptr);
         }
     }
-    if (factory) {
+    if (factory != nullptr) {
         return allocate_instance<ExternInstance>(
             state, factory, applyFunction(prefix + ".handle", inputs, ctx.string_sort()));
     }
@@ -326,12 +327,13 @@ P4Z3Instance *exec_method(Z3Visitor *visitor, const IR::Method *m, const ExternI
     if (receiver != nullptr) {
         const auto &core = P4CoreLibrary::instance();
         if (receiver->type()->name == core.packetOut.name ||
-            (receiver->type()->name == core.packetIn.name && state->find_var("$packet_id"_cs))) {
+            (receiver->type()->name == core.packetIn.name &&
+             state->find_var("$packet_id"_cs) != nullptr)) {
             return execute_packet_method(visitor, m, receiver->type());
         }
     } else if (m->name == staticAssertMethodName) {
         return state->get_var(m->getParameters()->getParameter(0)->name)->copy();
-    } else if (m->name == "verify" && state->find_var("$parser_error"_cs)) {
+    } else if (m->name == "verify" && state->find_var("$parser_error"_cs) != nullptr) {
         const auto *condition =
             state->get_var(m->getParameters()->getParameter(0)->name)->to<NumericVal>();
         const auto *error =
@@ -460,7 +462,7 @@ void Z3Visitor::executeCallable(const IR::MethodCallExpression *mce, const IR::N
     const auto saved_outputs = state->get_copy_out_args();
     state->copy_out();
     const auto &packet = P4CoreLibrary::instance().packetIn;
-    if (receiver && receiver->type()->name == packet.name && !state->has_exited() &&
+    if (receiver != nullptr && receiver->type()->name == packet.name && !state->has_exited() &&
         callable->checkedTo<IR::Method>()->name == packet.extract.name) {
         // The out destination was saved before any other arguments were evaluated.
         for (const auto &argument : saved_outputs) {
