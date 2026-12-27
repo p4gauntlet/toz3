@@ -7,6 +7,7 @@
 
 #include "extended_unused.h"
 #include "frontends/common/constantFolding.h"
+#include "frontends/common/options.h"
 #include "frontends/common/parser_options.h"
 #include "frontends/common/resolveReferences/referenceMap.h"
 #include "frontends/common/resolveReferences/resolveReferences.h"
@@ -32,16 +33,19 @@ struct UnusedParameter {
 
 class FindUnusedParameters : public Inspector {
     const P4::UsedDeclSet &used;
+    std::vector<UnusedParameter> candidates;
 
     void collect(const IR::IDeclaration *owner, const IR::ParameterList *parameters) {
         for (const auto *parameter : parameters->parameters) {
-            if (!used.isUsed(parameter)) candidates.push_back({owner, parameter});
+            if (!used.isUsed(parameter)) {
+                candidates.push_back({owner, parameter});
+            }
         }
     }
 
  public:
-    std::vector<UnusedParameter> candidates;
     explicit FindUnusedParameters(const P4::UsedDeclSet &used) : used(used) {}
+    [[nodiscard]] const auto &getCandidates() const { return candidates; }
     void postorder(const IR::P4Action *action) override { collect(action, action->parameters); }
     void postorder(const IR::Function *function) override {
         // Extern implementations must retain their declared interface.
@@ -53,24 +57,33 @@ class FindUnusedParameters : public Inspector {
 
 class FindParameterArguments : public Inspector, ResolutionContext {
     UnusedParameter candidate;
+    std::map<const IR::MethodCallExpression *, size_t> arguments;
 
  public:
-    std::map<const IR::MethodCallExpression *, size_t> arguments;
     explicit FindParameterArguments(UnusedParameter candidate) : candidate(candidate) {}
+    [[nodiscard]] const auto &getArguments() const { return arguments; }
     void postorder(const IR::MethodCallExpression *call) override {
         const auto *path = call->method->to<IR::PathExpression>();
-        if (path == nullptr) return;
+        if (path == nullptr) {
+            return;
+        }
         const auto *owner = getDeclaration(path->path, true);
-        if (owner != candidate.owner) return;
+        if (owner != candidate.owner) {
+            return;
+        }
         const auto *parameters = owner->is<IR::P4Action>()
                                      ? owner->to<IR::P4Action>()->parameters
                                      : owner->to<IR::Function>()->type->parameters;
         P4::ParameterSubstitution substitution;
         substitution.populate(parameters, call->arguments);
         const auto *argument = substitution.lookup(candidate.parameter);
-        if (argument == nullptr) return;  // Unbound control-plane or optional parameter.
+        if (argument == nullptr) {
+            return;  // Unbound control-plane or optional parameter.
+        }
         for (size_t index = 0; index < call->arguments->size(); ++index) {
-            if (call->arguments->at(index) == argument) arguments.emplace(call, index);
+            if (call->arguments->at(index) == argument) {
+                arguments.emplace(call, index);
+            }
         }
     }
 };
@@ -88,10 +101,14 @@ class RemoveParameter : public Transform {
     }
     const IR::Node *postorder(IR::MethodCallExpression *call) override {
         const auto found = arguments.find(getOriginal<IR::MethodCallExpression>());
-        if (found == arguments.end()) return call;
+        if (found == arguments.end()) {
+            return call;
+        }
         auto *remaining = new IR::Vector<IR::Argument>();
         for (size_t index = 0; index < call->arguments->size(); ++index) {
-            if (index != found->second) remaining->push_back(call->arguments->at(index));
+            if (index != found->second) {
+                remaining->push_back(call->arguments->at(index));
+            }
         }
         call->arguments = remaining;
         return call;
@@ -121,17 +138,19 @@ const IR::P4Program *prune_parameters(const IR::P4Program *program,
     while (true) {
         P4::TypeMap typeMap;
         const auto *typed = infer_parameter_types(program, &typeMap);
-        if (typed == nullptr) return program;
+        if (typed == nullptr) {
+            return program;
+        }
         P4::UsedDeclSet used;
         P4::CollectUsedDeclarations collect(used);
         typed->apply(collect);
         FindUnusedParameters unused(used);
         typed->apply(unused);
         bool changed = false;
-        for (const auto &candidate : unused.candidates) {
+        for (const auto &candidate : unused.getCandidates()) {
             FindParameterArguments calls(candidate);
             typed->apply(calls);
-            RemoveParameter remove(candidate.parameter, calls.arguments);
+            RemoveParameter remove(candidate.parameter, calls.getArguments());
             const auto *reduced = typed->apply(remove);
             P4::TypeMap reducedTypes;
             reduced = infer_parameter_types(reduced, &reducedTypes);
@@ -141,7 +160,9 @@ const IR::P4Program *prune_parameters(const IR::P4Program *program,
                 break;  // Recompute references after each accepted signature change.
             }
         }
-        if (!changed) return program;
+        if (!changed) {
+            return program;
+        }
     }
 }
 

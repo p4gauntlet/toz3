@@ -24,10 +24,10 @@ int64_t PrunerRng::get_rnd_int(int64_t min, int64_t max) {
 }
 
 double PrunerRng::get_rnd_pct() {
-    // Do not use uniform_real_distribution, instead round coarsely by
-    // dividing by a 100. This is not as precise but avoids floating point
-    // inconsistencies.
-    return static_cast<double>(get_rnd_int(0, 100)) / 100.0;
+    // Sample whole percentages to avoid differences between implementations
+    // of uniform_real_distribution.
+    constexpr int PERCENT_SCALE = 100;
+    return static_cast<double>(get_rnd_int(0, PERCENT_SCALE)) / PERCENT_SCALE;
 }
 
 ExitInfo get_exit_info(const std::filesystem::path &file, const PrunerConfig &pruner_conf) {

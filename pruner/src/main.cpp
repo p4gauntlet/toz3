@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>  // IWYU pragma: keep
 #include <iostream>
+#include <memory>
 #include <random>
 #include <system_error>
 
@@ -43,7 +44,7 @@ void process_seed(const PrunerOptions &options) {
     if (options.seed.has_value()) {
         std::cerr << "Using provided seed.\n";
         const auto &text = options.seed.value();
-        const auto *end = text.data() + text.size();
+        const auto *end = std::to_address(text.end());
         const auto result = std::from_chars(text.data(), end, seed);
         if (result.ec != std::errc() || result.ptr != end) {
             P4::error("invalid seed %s", options.seed.value());

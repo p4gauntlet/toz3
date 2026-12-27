@@ -3,9 +3,12 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <string_view>
 
+#include "frontends/common/options.h"
 #include "frontends/common/parser_options.h"
 #include "frontends/common/resolveReferences/resolveReferences.h"
+#include "lib/cstring.h"
 
 namespace P4::ToZ3::Pruner {
 namespace {
@@ -15,8 +18,9 @@ using VariableNames = std::map<const IR::IDeclaration *, cstring>;
 class ChooseVariableNames : public Inspector {
     const P4::ReferenceMap &references;
     P4::MinimalNameGenerator generator;
+    VariableNames names;
 
-    cstring prefix(const IR::Type *type) const {
+    std::string_view prefix(const IR::Type *type) const {
         std::set<const IR::Type *> visited;
         while (type != nullptr && visited.insert(type).second) {
             if (const auto *name = type->to<IR::Type_Name>()) {
@@ -25,45 +29,49 @@ class ChooseVariableNames : public Inspector {
             } else if (const auto *alias = type->to<IR::Type_Typedef>()) {
                 type = alias->type;
             } else if (type->is<IR::Type_Boolean>()) {
-                return "flag"_cs;
+                return "flag";
             } else if (type->is<IR::Type_Header>() || type->is<IR::Type_HeaderUnion>()) {
-                return "hdr"_cs;
+                return "hdr";
             } else if (type->is<IR::Type_Array>()) {
-                return "hdrs"_cs;
+                return "hdrs";
             } else if (type->is<IR::Type_Struct>()) {
-                return "data"_cs;
+                return "data";
             } else {
                 break;
             }
         }
-        return "value"_cs;
+        return "value";
     }
 
-    void choose(const IR::Declaration *declaration, cstring base) {
+    void choose(const IR::Declaration *declaration, std::string_view base) {
         if (isSystemFile(declaration->srcInfo.getSourceFile()) ||
             declaration->name.name.startsWith("__") ||
             declaration->hasAnnotation(IR::Annotation::nameAnnotation)) {
             return;
         }
-        names.emplace(declaration, generator.newName(base.string_view()));
+        names.emplace(declaration, generator.newName(base));
     }
 
  public:
-    VariableNames names;
     ChooseVariableNames(const IR::P4Program *program, const P4::ReferenceMap &references)
         : references(references), generator(program) {}
+    [[nodiscard]] const VariableNames &getNames() const { return names; }
 
     void postorder(const IR::Declaration_Variable *variable) override {
-        cstring base = prefix(variable->type);
+        auto base = prefix(variable->type);
         if (const auto *loop = getParent<IR::ForStatement>()) {
-            if (loop->init.getDeclaration(variable->name.name) == variable) base = "index"_cs;
+            if (loop->init.getDeclaration(variable->name.name) == variable) {
+                base = "index";
+            }
         } else if (const auto *loop = getParent<IR::ForInStatement>()) {
-            if (loop->decl == variable) base = "item"_cs;
+            if (loop->decl == variable) {
+                base = "item";
+            }
         }
         choose(variable, base);
     }
     void postorder(const IR::Declaration_Constant *constant) override {
-        choose(constant, "constant"_cs);
+        choose(constant, "constant");
     }
 };
 
@@ -115,11 +123,15 @@ const IR::P4Program *rename_variables(const IR::P4Program *program,
         P4::ReferenceMap references;
         P4::ResolveReferences resolve(&references);
         program->apply(resolve);
-        if (::P4::errorCount() != 0) return program;
+        if (::P4::errorCount() != 0) {
+            return program;
+        }
         ChooseVariableNames choose(program, references);
         program->apply(choose);
-        if (choose.names.empty()) return program;
-        RenameVariables rename(references, choose.names);
+        if (choose.getNames().empty()) {
+            return program;
+        }
+        RenameVariables rename(references, choose.getNames());
         const auto *candidate = program->apply(rename);
         check_pruned_program(&program, candidate, pruner_conf);
     } catch (const Util::P4CExceptionBase &) {
