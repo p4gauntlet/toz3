@@ -204,21 +204,19 @@ set(
   # ParsersUnroll changes a short extraction's error at an explicit stack index.
   # See tests/violated/parser_index_short_packet (not a fallback-limit failure).
   ${core_dir}/parser-unroll-test1.p4
-  # FlattenHeaderUnion leaves a sibling valid when setInvalid() clears the
-  # union in the ingress control (1) or parser (2).
+  # FlattenHeaderUnion leaves a sibling valid when setInvalid() should clear the union.
   ${v1model_dir}/bmv2_invalid_hu_1.p4
   ${v1model_dir}/bmv2_invalid_hu_2.p4
-  # Union validity mismatches. BMv2's invalidation behavior masks some
-  # differences when the compiler copies a union or retains its type.
-  # CopyStructures expands union copies; FlattenHeaderUnion retains union stacks.
+  ${v1model_dir}/union4${v1model_suffix}.p4
+  # CopyStructures copies each member. Copying an invalid member last clears the union.
   ${v1model_dir}/header-union-stack-copy${v1model_suffix}.p4
-  ${core_dir}/invalid-hdr-warnings6.p4
-  ${core_dir}/invalid-union.p4
   ${dpdk_pna_dir}/pna-dpdk-header-union-stack.p4
   ${dpdk_pna_dir}/pna-dpdk-header-union-stack1.p4
+  # FlattenHeaderUnion adds validity calls that clear the active member of a union.
+  ${core_dir}/invalid-hdr-warnings6.p4
+  ${core_dir}/invalid-union.p4
   ${dpdk_pna_dir}/pna-dpdk-header-union-stack2.p4
   ${dpdk_pna_dir}/pna-dpdk-invalid-hdr-warnings6.p4
-  ${v1model_dir}/union4${v1model_suffix}.p4
 )
 
 # CTest's WILL_FAIL does not invert a timeout. Keep these out of registration
