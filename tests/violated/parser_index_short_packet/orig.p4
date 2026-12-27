@@ -6,6 +6,8 @@ parser P(packet_in packet, out Headers headers) {
     int<32> index;
     state start { index = 0; transition again; }
     state again {
+        // On the one-byte packet 0x00, the second extract rejects with PacketTooShort.
+        // In 0.p4, the unrolled parser reports StackOutOfBounds before checking the length.
         packet.extract(headers.stack[index]);
         index += 1;
         transition select(headers.stack[index - 1].next) {

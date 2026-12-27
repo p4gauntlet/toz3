@@ -62,10 +62,3 @@ From the P4C build directory, with `clang-tidy` installed:
 cmake .. -DCMAKE_RUN_CLANG_TIDY=ON -DENABLE_GTESTS=ON -DENABLE_GAUNTLET_PRUNER=ON
 cmake --build . --target p4toz3 p4compare p4validate p4pruner toz3_tests --parallel 2
 ```
-
-## Focused semantic cases
-
-- [Short extraction](violated/parser_short_extract_def_use/README.md): an assignment remains observable when a later extraction rejects.
-- [Argument order](violated/parser_stack_argument_order/README.md): evaluating an output destination before a lookahead changes which error is observed.
-- [Explicit stack indexing](violated/parser_index_short_packet/README.md): parser unrolling changes an extraction's error behavior.
-- [Union lowering](union-lowering.md): validity, copying, and extraction require effects across related headers.
