@@ -6,6 +6,8 @@ struct Headers { U[1] stack; }
 parser P(packet_in packet, out Headers headers) {
     state start {
         packet.extract(headers.stack.next.a);
+        // A one-byte packet fills the stack. Evaluating .next first raises
+        // StackOutOfBounds. In 0.p4, lookahead runs first and raises PacketTooShort.
         packet.extract(headers.stack.next.b, (bit<32>) packet.lookahead<bit<8>>());
         transition accept;
     }
