@@ -13,8 +13,8 @@ const IR::Node *PruneUnused::preorder(IR::Type_StructLike *type) {
 const IR::Node *PruneUnused::preorder(IR::StructField *field) {
     const auto *parent = getParent<IR::Type_StructLike>();
     const auto fields = usedFields.find(parent->name.name);
-    return fields != usedFields.end() && fields->second.count(field->name.name) != 0U ? field
-                                                                                      : nullptr;
+    return fields != usedFields.end() && fields->second.contains(field->name.name) ? field
+                                                                                   : nullptr;
 }
 
 const IR::Node *PruneUnused::preorder(IR::Type_Extern *type) {
@@ -31,7 +31,9 @@ Visitor::profile_t ListStructs::init_apply(const IR::Node *node) {
 }
 
 void ListStructs::retainFields(const IR::Type *type) {
-    if (type == nullptr) return;
+    if (type == nullptr) {
+        return;
+    }
     if (const auto *specialized = type->to<IR::Type_SpecializedCanonical>()) {
         retainFields(specialized->substituted);
     } else if (const auto *aggregate = type->to<IR::Type_StructLike>()) {
@@ -42,7 +44,9 @@ void ListStructs::retainFields(const IR::Type *type) {
     } else if (const auto *array = type->to<IR::Type_Array>()) {
         retainFields(array->elementType);
     } else if (const auto *tuple = type->to<IR::Type_BaseList>()) {
-        for (const auto *component : tuple->components) retainFields(component);
+        for (const auto *component : tuple->components) {
+            retainFields(component);
+        }
     }
 }
 
@@ -63,10 +67,14 @@ bool ListStructs::preorder(const IR::Expression *expression) {
     // This handles nested members, locals, constants, parameters and stacks
     // uniformly, using inferred types rather than the declaration's spelling.
     if (const auto *member = getParent<IR::Member>()) {
-        if (member->expr == expression) return true;
+        if (member->expr == expression) {
+            return true;
+        }
     }
     if (const auto *index = getParent<IR::ArrayIndex>()) {
-        if (index->left == expression) return true;
+        if (index->left == expression) {
+            return true;
+        }
     }
 
     // Whole-value uses require the complete layout, including implicit tuple

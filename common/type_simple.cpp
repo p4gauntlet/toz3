@@ -138,7 +138,7 @@ namespace {
 z3::expr multiply(const z3::expr &left, const z3::expr &right) {
     // Normalize constant products before an enclosing expression distributes
     // them over additions. This matches the shifts produced by strength reduction.
-    uint64_t factor;
+    uint64_t factor = 0;
     if (left.is_numeral() && left.is_numeral_u64(factor) && std::has_single_bit(factor)) {
         return z3::shl(right, std::countr_zero(factor)).simplify();
     }

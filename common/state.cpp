@@ -420,7 +420,7 @@ ControlInstance *P4State::instantiate_control(EvaluationContext *visitor, const 
     // Child(Sink()) creates a fresh receiver under the child's path. Child(s)
     // passes the existing receiver, so it must retain the identity of s.
     for (const auto &[param, expression] : mapping) {
-        if (expression && expression->is<IR::ConstructorCallExpression>()) {
+        if (expression != nullptr && expression->is<IR::ConstructorCallExpression>()) {
             auto &value = bound.values.at(param->name.name).first;
             if (value->is<ExternInstance>()) {
                 value = gen_instance(path + "." + param->name.name, value->get_p4_type());
@@ -428,7 +428,7 @@ ControlInstance *P4State::instantiate_control(EvaluationContext *visitor, const 
         }
     }
     type = type->apply(TypeModifier(&bound.types))->checkedTo<IR::Type>();
-    return allocate_instance<ControlInstance>(this, this, type, bound.values, path);
+    return allocate_instance<ControlInstance>(this, this, type, std::move(bound.values), path);
 }
 
 TypeBindings P4State::copy_in(EvaluationContext *visitor, const ParamInfo &param_info) {
