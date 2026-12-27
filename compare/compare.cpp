@@ -204,12 +204,16 @@ z3::check_result check_undefined(z3::solver *s, const z3::expr &z3_prog_before,
                                  const z3::expr &z3_prog_after, const z3::expr &input_constraints) {
     auto arg_num = z3_prog_before.num_args();
     Definedness analysis;
-    s->reset();
-    s->add(input_constraints);
     for (size_t idx = 0; idx < arg_num; ++idx) {
-        s->push();
         auto m_before = z3_prog_before.arg(idx).simplify();
         auto m_after = z3_prog_after.arg(idx).simplify();
+        if (z3::eq(m_before, m_after)) {
+            continue;
+        }
+        // Each observation is an independent query. A fresh query lets Z3
+        // preprocess the complete formula before bit-blasting it.
+        s->reset();
+        s->add(input_constraints);
         const auto tv_equiv = analysis.when(m_before) && m_before != m_after;
         // Check the equivalence of the modified clause.
         Logger::log_msg(1, "Checking member %s... ", idx);
@@ -220,11 +224,9 @@ z3::check_result check_undefined(z3::solver *s, const z3::expr &z3_prog_before,
         s->add(tv_equiv);
         auto ret = s->check();
         if (ret == z3::sat) {
-            // Keep the failing assertion in scope so diagnostics can retrieve its model.
             std::cerr << "Violation holds despite undefined behavior check.";
             return ret;
         }
-        s->pop();
         if (ret == z3::unknown) {
             throw Z3Error("Could not determine equality during undefined behavior check");
         }

@@ -88,17 +88,11 @@ class P4State {
     }
     z3::expr gen_z3_expr(cstring name, const IR::Type *type);
     P4Z3Instance *gen_instance(cstring name, const IR::Type *type, uint64_t id = 0);
+    P4Z3Instance *gen_result(cstring name, const IR::Type *type, const z3::expr_vector &inputs);
 
     /****** COPY-IN/COPY-OUT ******/
-    struct BoundArguments {
-        CopyArgs copy_out;
-        VarMap values;
-        TypeBindings types;
-    };
-    BoundArguments merge_args_with_params(EvaluationContext *visitor,
-                                          const IR::Vector<IR::Argument> &args,
-                                          const IR::ParameterList &params,
-                                          const IR::TypeParameters &type_params);
+    ControlInstance *instantiate_control(EvaluationContext *visitor, const IR::Type *type,
+                                         const IR::Vector<IR::Argument> &args, cstring path);
     TypeBindings copy_in(EvaluationContext *visitor, const ParamInfo &param_info);
     void copy_out();
     void set_copy_out_args(const CopyArgs &out_args) {
@@ -110,6 +104,9 @@ class P4State {
         return scope.get_copy_out_args();
     }
     /****** SCOPES AND STATES ******/
+    void push_block_scope();
+    z3::expr extern_history() const;
+    void set_extern_history(const z3::expr &history);
     void push_scope();
     void pop_scope();
     void restore_state(const ProgState &set_scopes) { scopes = set_scopes; }

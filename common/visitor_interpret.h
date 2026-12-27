@@ -30,6 +30,7 @@ class Z3Visitor : public Inspector, public EvaluationContext {
     P4State *state;
     // Inspector updates this context while visiting standalone roots.
     Context root_context;
+    cstring instance_name(const IR::Declaration_Instance *decl) const;
     const IR::Type_Extern *specialize_extern(const IR::Type_Extern *type,
                                              const IR::Vector<IR::Argument> &arguments);
     struct LoopContext {
@@ -43,7 +44,7 @@ class Z3Visitor : public Inspector, public EvaluationContext {
     bool try_additive_loop(const IR::ForStatement *loop, cstring index);
     void runCollectionLoop(const IR::ForInStatement *loop);
     void executeCallable(const IR::MethodCallExpression *mce, const IR::Node *callable,
-                         bool packet_in);
+                         const ExternInstance *receiver);
 
     /***** Unimplemented *****/
     bool preorder(const IR::Node *expr) override {

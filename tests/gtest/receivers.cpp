@@ -11,7 +11,7 @@ namespace P4::ToZ3 {
 namespace {
 class ReceiverTest : public ::testing::Test, protected InterpreterTestState {
  protected:
-    ReceiverTest() { state.push_scope(); }
+    ReceiverTest() { state.push_block_scope(); }
     void evaluate(const char *source) {
         const auto *program = parseP4String(source);
         ASSERT_NE(program, nullptr);

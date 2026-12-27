@@ -12,7 +12,7 @@ namespace {
 
 class TypeInferenceTest : public ::testing::Test, protected InterpreterTestState {
  protected:
-    TypeInferenceTest() { state.push_scope(); }
+    TypeInferenceTest() { state.push_block_scope(); }
 
     void evaluate(const char *source) {
         const auto *program = parseP4String(source);
