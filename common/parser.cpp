@@ -173,6 +173,7 @@ std::vector<std::pair<z3::expr, cstring>> gather_select_conds(Z3Visitor *visitor
 namespace {
 
 constexpr unsigned MAX_UNPROVEN_PARSER_ROUNDS = 8;
+constexpr unsigned MAX_COUNTER_PARSER_ROUNDS = 64;
 constexpr unsigned PARSER_REACHABILITY_WORK_LIMIT = 100000;
 
 std::vector<cstring> parser_successors(const IR::ParserState *state) {
@@ -560,6 +561,43 @@ struct ParserJob {
 };
 using ParserJobs = std::map<unsigned, ParserJob>;
 
+// Measure progress in the worklist snapshots, independent of how the parser
+// computes the select key. This only authorizes one more round of execution.
+std::optional<big_int> exitDistance(const P4State *state, const ParserJob &job) {
+    const auto *loop = state->get_static_decl(job.name)->get_decl()->checkedTo<IR::ParserState>();
+    const auto *select = loop->selectExpression == nullptr
+                             ? nullptr
+                             : loop->selectExpression->to<IR::SelectExpression>();
+    if (!select || select->select->size() != 1) {
+        return std::nullopt;
+    }
+    const auto *counter = select->select->components.front()->to<IR::PathExpression>();
+    if (!counter || counter->path->absolute) {
+        return std::nullopt;
+    }
+    const auto entry = job.variables.find(counter->path->name);
+    const auto *value =
+        entry != job.variables.end() ? entry->second.first->to<Z3Bitvector>() : nullptr;
+    std::string numeral;
+    if (!value || !value->get_val()->is_bv() ||
+        !z3::bv2int(*value->get_val(), value->bv_is_signed()).simplify().is_numeral(numeral)) {
+        return std::nullopt;
+    }
+    const big_int current(numeral);
+    std::optional<big_int> nearest;
+    for (const auto *branch : select->selectCases) {
+        const auto target = branch->state->path->name;
+        const auto *key = branch->keyset->to<IR::Constant>();
+        if (key && (target == IR::ParserState::accept || target == IR::ParserState::reject)) {
+            const big_int distance = abs(key->value - current);
+            if (!nearest || distance < *nearest) {
+                nearest = distance;
+            }
+        }
+    }
+    return nearest;
+}
+
 void enqueueParserTransition(P4State *state, cstring target,
                              const std::map<cstring, unsigned> &ranks, unsigned currentRank,
                              ParserJobs *current, ParserJobs *next) {
@@ -627,6 +665,8 @@ void Z3Visitor::run_parser(cstring start) {
         enqueueParserTransition(state, target, ranks, current_rank, &current, &next);
     };
     const auto initial_returns = state->get_return_states().size();
+    std::optional<big_int> previousDistance;
+    cstring previousState;
     try {
         for (unsigned depth = 0; !current.empty(); ++depth) {
             if (stack_bound && depth >= *stack_bound) {
@@ -636,13 +676,26 @@ void Z3Visitor::run_parser(cstring start) {
                 dischargeParserJobs(&reachability, current);
                 break;
             }
-            const bool timed_out = !stack_bound && depth >= MAX_UNPROVEN_PARSER_ROUNDS;
+            bool timed_out = !stack_bound && depth >= MAX_UNPROVEN_PARSER_ROUNDS;
+            if (!stack_bound && depth + 1 >= MAX_UNPROVEN_PARSER_ROUNDS &&
+                depth < MAX_COUNTER_PARSER_ROUNDS && current.size() == 1) {
+                const auto &job = current.begin()->second;
+                const auto distance = exitDistance(state, job);
+                // Require a strictly decreasing distance that fits the remaining
+                // budget. The interpreter still evaluates every transition.
+                if (previousState == job.name && previousDistance && distance &&
+                    *distance < *previousDistance &&
+                    *distance <= MAX_COUNTER_PARSER_ROUNDS - depth) {
+                    timed_out = false;
+                }
+                previousState = job.name;
+                previousDistance = distance;
+            }
             if (timed_out) {
                 warning(
                     "%1%: parser cycle has no proven stack-progress bound; stopping after %2% "
                     "unfolding rounds and modeling remaining paths as error.ParserTimeout.",
-                    state->get_static_decl(current.begin()->second.name)->get_decl(),
-                    MAX_UNPROVEN_PARSER_ROUNDS);
+                    state->get_static_decl(current.begin()->second.name)->get_decl(), depth);
             }
             for (const auto &job : current) {
                 current_rank = job.first;

@@ -207,8 +207,7 @@ const IR::Type *callReturnType(const P4State &state, const IR::MethodCallExpress
     if (path == nullptr) {
         return nullptr;
     }
-    const auto name = mangle_name(path->path->name, call->arguments->size());
-    const auto *callable = state.resolve_callable(name, *call->arguments);
+    const auto *callable = state.resolve_callable(*path->path, *call->arguments).declaration;
     if (const auto *function = callable->to<IR::Function>()) {
         return state.resolve_type(function->type->returnType);
     }
