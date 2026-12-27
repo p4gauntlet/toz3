@@ -15,6 +15,17 @@
 
 namespace P4::ToZ3 {
 
+z3::expr applyFunction(cstring name, const z3::expr_vector &inputs, const z3::sort &range) {
+    if (inputs.empty()) {
+        return inputs.ctx().constant(name.c_str(), range);
+    }
+    z3::sort_vector domain(inputs.ctx());
+    for (const auto &input : inputs) {
+        domain.push_back(input.get_sort());
+    }
+    return inputs.ctx().function(name.c_str(), domain, range)(inputs);
+}
+
 z3::expr zeroValue(const z3::expr &value) {
     auto &ctx = value.ctx();
     if (value.is_bool()) {

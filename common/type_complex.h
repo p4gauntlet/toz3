@@ -59,7 +59,7 @@ class StructBase : public P4Z3Instance {
     cstring instance_name;
     void assign_member(cstring name, const P4Z3Instance *value);
     void initialize_validity(cstring input_name, unsigned *header_index,
-                             const z3::expr *history = nullptr);
+                             const z3::expr_vector &inputs);
 
  public:
     StructBase(P4State *state, const IR::Type *type, cstring name, uint64_t member_id);
@@ -96,7 +96,7 @@ class StructBase : public P4Z3Instance {
     const ordered_map<cstring, P4Z3Instance *> *get_member_map() const { return &members; }
     void set_undefined() override;
     virtual void propagate_validity(const z3::expr *valid_expr);
-    void bind_extern(const z3::expr &history);
+    void bind_function(const z3::expr_vector &inputs);
     virtual void bind(const z3::expr *bind_var, uint64_t offset);
     virtual void set_list(const std::vector<P4Z3Instance *> &input_list);
     virtual void set_list(const std::map<cstring, P4Z3Instance *> &input_map);
@@ -482,11 +482,14 @@ class ControlInstance : public P4Z3Instance, public FunctionClass {
  private:
     P4State *state;
     VarMap resolved_const_args;
-    cstring instance_path;
+    const cstring instance_path;
 
  public:
+    // For C.apply(...), the caller determines the path when it invokes C.
+    ControlInstance(P4State *state, const IR::Type *decl)
+        : ControlInstance(state, decl, {}, cstring()) {}
     explicit ControlInstance(P4State *state, const IR::Type *decl, const VarMap &input_const_args,
-                             cstring path = cstring());
+                             cstring path);
     // Merge is a no-op here.
     void merge(const z3::expr & /*cond*/, const P4Z3Instance & /*then_expr*/) override{};
     ControlInstance *copy() const override {

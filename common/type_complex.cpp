@@ -139,22 +139,20 @@ P4Z3Instance *StructBase::cast_allocate(const IR::Type *dest_type) const {
 }
 
 void StructBase::initialize_validity(cstring input_name, unsigned *header_index,
-                                     const z3::expr *history) {
+                                     const z3::expr_vector &inputs) {
     if (is<HeaderInstance>()) {
         // Header ordinals survive struct/union flattening and distinguish even
         // empty headers. Field names and bit offsets cannot do both.
         const auto name = input_name + "$valid" + std::to_string((*header_index)++);
         auto &ctx = *state->get_z3_ctx();
-        valid = history == nullptr
-                    ? ctx.bool_const(name.c_str())
-                    : ctx.function(name.c_str(), history->get_sort(), ctx.bool_sort())(*history);
+        valid = applyFunction(name, inputs, ctx.bool_sort());
         StructBase::propagate_validity(&valid);
         return;
     }
     auto seen_valid = state->get_z3_ctx()->bool_val(false);
     for (const auto &entry : members) {
         if (auto *aggregate = entry.second->to_mut<StructBase>()) {
-            aggregate->initialize_validity(input_name, header_index, history);
+            aggregate->initialize_validity(input_name, header_index, inputs);
             if (is<HeaderUnionInstance>()) {
                 // sec-header-unions: an input union contains at most one valid header.
                 const auto member_valid = *aggregate->checkedTo<HeaderInstance>()->get_valid();
@@ -165,13 +163,11 @@ void StructBase::initialize_validity(cstring input_name, unsigned *header_index,
     }
 }
 
-void StructBase::bind_extern(const z3::expr &history) {
+void StructBase::bind_function(const z3::expr_vector &inputs) {
     unsigned header_index = 0;
-    initialize_validity(instance_name, &header_index, &history);
+    initialize_validity(instance_name, &header_index, inputs);
     if (get_width() != 0) {
-        auto &ctx = history.ctx();
-        const auto data = ctx.function(instance_name.c_str(), history.get_sort(),
-                                       ctx.bv_sort(get_width()))(history);
+        const auto data = applyFunction(instance_name, inputs, inputs.ctx().bv_sort(get_width()));
         bind(&data, get_width());
     }
 }
@@ -179,7 +175,7 @@ void StructBase::bind_extern(const z3::expr &history) {
 void StructBase::propagate_validity(const z3::expr *valid_expr) {
     if (valid_expr == nullptr) {
         unsigned header_index = 0;
-        initialize_validity(instance_name, &header_index);
+        initialize_validity(instance_name, &header_index, z3::expr_vector(*state->get_z3_ctx()));
         return;
     }
     if (valid_expr != nullptr) {
@@ -1269,7 +1265,7 @@ void ControlInstance::apply(EvaluationContext *visitor, const IR::Vector<IR::Arg
     const ParamInfo param_info = {*params, *args, *type_params, {}};
     state->copy_in(visitor, param_info);
     const auto type_name = p4_type->checkedTo<IR::Type_Declaration>()->name.name;
-    state->set_instance_path(instance_path, type_name);
+    auto instance = visitor->enter_instance(instance_path, type_name);
     for (const auto &const_arg : resolved_const_args) {
         state->declare_var(const_arg.first, const_arg.second.first, const_arg.second.second);
     }

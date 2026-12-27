@@ -304,12 +304,18 @@ void P4State::set_var(EvaluationContext *visitor, const IR::Expression *target,
 }
 
 namespace {
-using ArgumentInputs = std::vector<std::pair<const IR::Parameter *, const P4Z3Instance *>>;
+struct BoundArguments {
+    CopyArgs copy_out;
+    VarMap values;
+    TypeBindings types;
+};
 
-ordered_map<const IR::Parameter *, const IR::Expression *> mapArguments(
-    const IR::Vector<IR::Argument> &args, const IR::ParameterList &params) {
+using ArgumentInputs = std::vector<std::pair<const IR::Parameter *, const P4Z3Instance *>>;
+using ArgumentMap = ordered_map<const IR::Parameter *, const IR::Expression *>;
+
+ArgumentMap mapArguments(const IR::Vector<IR::Argument> &args, const IR::ParameterList &params) {
     // Save inputs and copy-back destinations in call-site order, including named arguments.
-    ordered_map<const IR::Parameter *, const IR::Expression *> param_mapping;
+    ArgumentMap param_mapping;
     for (size_t idx = 0; idx < args.size(); ++idx) {
         const auto *arg = args.at(idx);
         const auto *param =
@@ -342,7 +348,7 @@ const P4Z3Instance *evaluateArgument(P4State *state, EvaluationContext *visitor,
 }
 
 void specializeArguments(P4State *state, const IR::TypeParameters &type_params,
-                         const ArgumentInputs &inputs, P4State::BoundArguments *result) {
+                         const ArgumentInputs &inputs, BoundArguments *result) {
     IR::TypeParameters unresolved;
     for (const auto *parameter : type_params.parameters) {
         if (!result->types.contains(parameter->name)) {
@@ -366,17 +372,13 @@ void specializeArguments(P4State *state, const IR::TypeParameters &type_params,
         result->values.insert({param->name.name, {value, resolved_type}});
     }
 }
-}  // namespace
 
-P4State::BoundArguments P4State::merge_args_with_params(EvaluationContext *visitor,
-                                                        const IR::Vector<IR::Argument> &args,
-                                                        const IR::ParameterList &params,
-                                                        const IR::TypeParameters &type_params,
-                                                        cstring instance_path) {
+BoundArguments bindArguments(P4State *state, EvaluationContext *visitor,
+                             const ArgumentMap &param_mapping,
+                             const IR::TypeParameters &type_params) {
     BoundArguments result;
     ArgumentInputs inputs;
     std::vector<TypeConstraint> constraints;
-    const auto param_mapping = mapArguments(args, params);
 
     for (const auto &mapping : param_mapping) {
         const auto *param = mapping.first;
@@ -393,16 +395,10 @@ P4State::BoundArguments P4State::merge_args_with_params(EvaluationContext *visit
             continue;
         }
 
-        const auto *arg_result = evaluateArgument(this, visitor, param, arg_expr, &result.copy_out);
-        if (has_exited()) {
+        const auto *arg_result =
+            evaluateArgument(state, visitor, param, arg_expr, &result.copy_out);
+        if (state->has_exited()) {
             return result;
-        }
-        // A constructor argument creates a new extern at the parameter's path.
-        // Passing an existing handle preserves its identity.
-        if (instance_path && arg_expr->is<IR::ConstructorCallExpression>() &&
-            arg_result->is<ExternInstance>()) {
-            arg_result =
-                gen_instance(instance_path + "." + param->name.name, arg_result->get_p4_type());
         }
         // Later arguments may mutate this value. Save it before inference/casting.
         inputs.emplace_back(param,
@@ -410,9 +406,29 @@ P4State::BoundArguments P4State::merge_args_with_params(EvaluationContext *visit
         constraints.push_back({param->type, arg_result->get_p4_type()});
     }
 
-    result.types = infer_type_arguments(*this, type_params, constraints);
-    specializeArguments(this, type_params, inputs, &result);
+    result.types = infer_type_arguments(*state, type_params, constraints);
+    specializeArguments(state, type_params, inputs, &result);
     return result;
+}
+}  // namespace
+
+ControlInstance *P4State::instantiate_control(EvaluationContext *visitor, const IR::Type *type,
+                                              const IR::Vector<IR::Argument> &args, cstring path) {
+    const auto *container = type->checkedTo<IR::IContainer>();
+    const auto mapping = mapArguments(args, *container->getConstructorParameters());
+    auto bound = bindArguments(this, visitor, mapping, *container->getTypeParameters());
+    // Child(Sink()) creates a fresh receiver under the child's path. Child(s)
+    // passes the existing receiver, so it must retain the identity of s.
+    for (const auto &[param, expression] : mapping) {
+        if (expression && expression->is<IR::ConstructorCallExpression>()) {
+            auto &value = bound.values.at(param->name.name).first;
+            if (value->is<ExternInstance>()) {
+                value = gen_instance(path + "." + param->name.name, value->get_p4_type());
+            }
+        }
+    }
+    type = type->apply(TypeModifier(&bound.types))->checkedTo<IR::Type>();
+    return allocate_instance<ControlInstance>(this, this, type, bound.values, path);
 }
 
 TypeBindings P4State::copy_in(EvaluationContext *visitor, const ParamInfo &param_info) {
@@ -428,8 +444,8 @@ TypeBindings P4State::copy_in(EvaluationContext *visitor, const ParamInfo &param
             }
             idx++;
         }
-        auto bound = merge_args_with_params(visitor, param_info.arguments, param_info.params,
-                                            missing_type_params);
+        const auto mapping = mapArguments(param_info.arguments, param_info.params);
+        auto bound = bindArguments(this, visitor, mapping, missing_type_params);
         // Now we actually set the variables.
         // After we have resolved and collected them.
         for (auto arg_tuple : bound.values) {
@@ -545,6 +561,17 @@ P4Z3Instance *P4State::gen_instance(cstring name, const IR::Type *type, uint64_t
     return instance;
 }
 
+P4Z3Instance *P4State::gen_result(cstring name, const IR::Type *type,
+                                  const z3::expr_vector &inputs) {
+    auto *instance = gen_instance(name, type);
+    if (auto *scalar = instance->to_mut<ValContainer>()) {
+        scalar->bind_function(name, inputs);
+    } else if (auto *aggregate = instance->to_mut<StructBase>()) {
+        aggregate->bind_function(inputs);
+    }
+    return instance;
+}
+
 void P4State::pop_lexical_scope() {
     const auto scope = std::move(scopes.back());
     pop_scope();
@@ -568,45 +595,6 @@ void P4State::pop_lexical_scope() {
 void P4State::push_scope() { scopes.push_back(P4Scope()); }
 
 void P4State::pop_scope() { scopes.pop_back(); }
-
-void P4State::set_instance_path(cstring path, cstring type) {
-    if (!path) {
-        // A direct call, C.apply(...), implicitly constructs C in the caller.
-        cstring parent = "$block"_cs;
-        for (const auto &scope : Util::iterator_range(scopes).reverse()) {
-            if (scope.instance_path) {
-                parent = scope.instance_path;
-                break;
-            }
-        }
-        path = parent + "." + type;
-    }
-    get_mut_current_scope()->instance_path = path;
-    get_mut_current_scope()->instance_type = type;
-}
-
-cstring P4State::instance_name(const IR::Declaration_Instance *decl) const {
-    // P4C preserves the instance path in @name when inlining a control.
-    // ToZ3 also reads checkpoints before the annotation parser has run.
-    const auto *anno = decl->getAnnotation(IR::Annotation::nameAnnotation);
-    auto name = anno && anno->needsParsing() && anno->getUnparsed().size() == 1
-                    ? anno->getUnparsed().at(0)->text
-                    : decl->externalName();
-    if (name.startsWith(".")) {
-        return name.substr(1);
-    }
-    if (scopes.empty() || !get_current_scope().instance_path) {
-        return name;
-    }
-    const auto &scope = get_current_scope();
-    // HierarchicalNames qualifies local names with the enclosing type. Use
-    // the instance path instead, since specialization can rename that type.
-    const auto prefix = scope.instance_type + ".";
-    if (name.startsWith(prefix)) {
-        name = name.substr(prefix.size());
-    }
-    return scope.instance_path + "." + name;
-}
 
 z3::expr P4State::extern_history() const {
     return *get_var<Z3Bitvector>("$extern_history"_cs)->get_val();

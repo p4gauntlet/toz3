@@ -247,8 +247,7 @@ P4Z3Instance *exec_function(Z3Visitor *visitor, const IR::Function *f) {
 }
 
 namespace {
-void appendInput(z3::expr_vector *inputs, const P4Z3Instance &value,
-                 const z3::expr *valid = nullptr) {
+void appendInput(z3::expr_vector *inputs, const P4Z3Instance &value, const z3::expr *valid) {
     if (const auto *scalar = value.to<ValContainer>()) {
         const auto &v = *scalar->get_val();
         // A whole invalid header exposes its validity but none of its field values.
@@ -264,14 +263,6 @@ void appendInput(z3::expr_vector *inputs, const P4Z3Instance &value,
             appendInput(inputs, *member.second, valid);
         }
     }
-}
-
-z3::expr applyExtern(cstring name, const z3::expr_vector &inputs, const z3::sort &range) {
-    z3::sort_vector domain(inputs.ctx());
-    for (const auto &input : inputs) {
-        domain.push_back(input.get_sort());
-    }
-    return inputs.ctx().function(name.c_str(), domain, range)(inputs);
 }
 
 P4Z3Instance *modelExtern(P4State *state, const IR::Method *m, const ExternInstance *receiver) {
@@ -292,7 +283,7 @@ P4Z3Instance *modelExtern(P4State *state, const IR::Method *m, const ExternInsta
         // itself remains observable even under --allow-undefined.
         const auto calls = *state->get_var<Z3Bitvector>("$extern_calls"_cs)->get_val();
         inputs.push_back(calls);
-        const auto next = applyExtern(prefix + ".call", inputs, calls.get_sort());
+        const auto next = applyFunction(prefix + ".call", inputs, calls.get_sort());
         state->update_var("$extern_calls"_cs,
                           allocate_instance<Z3Bitvector>(state, state, &P4_STD_BIT_TYPE, next));
         inputs.pop_back();
@@ -305,34 +296,28 @@ P4Z3Instance *modelExtern(P4State *state, const IR::Method *m, const ExternInsta
     for (const auto *param : *m->getParameters()) {
         if (param->direction != IR::Direction::Out &&
             state->get_current_scope().has_var(param->name)) {
-            appendInput(&inputs, *state->get_var(param->name));
+            appendInput(&inputs, *state->get_var(param->name), nullptr);
         }
     }
     if (factory) {
         return allocate_instance<ExternInstance>(
-            state, factory, applyExtern(prefix + ".handle", inputs, ctx.string_sort()));
+            state, factory, applyFunction(prefix + ".handle", inputs, ctx.string_sort()));
     }
-    const auto call = applyExtern(prefix + ".step", inputs, ctx.bv_sort(INT_WIDTH));
+    const auto call = applyFunction(prefix + ".step", inputs, ctx.bv_sort(INT_WIDTH));
     if (effectful) {
         state->set_extern_history(call);
     }
-    const auto result = [&](cstring name, const IR::Type *type) {
-        auto *instance = state->gen_instance(name, type);
-        if (auto *scalar = instance->to_mut<ValContainer>()) {
-            scalar->bind_extern(name, call);
-        } else if (auto *aggregate = instance->to_mut<StructBase>()) {
-            aggregate->bind_extern(call);
-        }
-        return instance;
-    };
+    z3::expr_vector result_inputs(ctx);
+    result_inputs.push_back(call);
     for (const auto *param : *m->getParameters()) {
         const auto name = param->name.name;
         if ((param->direction == IR::Direction::Out || param->direction == IR::Direction::InOut) &&
             state->get_current_scope().has_var(name)) {
-            state->update_var(name, result(prefix + ".out." + name, param->type));
+            state->update_var(
+                name, state->gen_result(prefix + ".out." + name, param->type, result_inputs));
         }
     }
-    return result(prefix + ".return", method_type);
+    return state->gen_result(prefix + ".return", method_type, result_inputs);
 }
 }  // namespace
 
@@ -527,13 +512,8 @@ bool Z3Visitor::preorder(const IR::ConstructorCallExpression *cce) {
                                       " of type " + resolved_type->node_type_name() +
                                       " not supported.");
     }
-    const auto path = "$block"_cs;
-    auto var_map =
-        state->merge_args_with_params(this, *arguments, *container->getConstructorParameters(),
-                                      *container->getTypeParameters(), path);
-    resolved_type = resolved_type->apply(TypeModifier(&var_map.types))->checkedTo<IR::Type>();
     state->set_expr_result(
-        allocate_instance<ControlInstance>(state, state, resolved_type, var_map.values, path));
+        state->instantiate_control(this, resolved_type, *arguments, "$block"_cs));
     return false;
 }
 }  // namespace P4::ToZ3

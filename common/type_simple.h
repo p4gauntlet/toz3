@@ -19,6 +19,7 @@ class P4State;
 
 z3::expr pure_bv_cast(const z3::expr &expr, const z3::sort &dest_type, bool is_signed = false);
 z3::expr zeroValue(const z3::expr &value);
+z3::expr applyFunction(cstring name, const z3::expr_vector &inputs, const z3::sort &range);
 
 class VoidResult : public P4Z3Instance {
  public:
@@ -51,10 +52,10 @@ class ValContainer : public ICastable {
  public:
     explicit ValContainer(const z3::expr &val) : val(val) {}
     const z3::expr *get_val() const { return &val; }
-    void bind_extern(cstring name, const z3::expr &history) {
+    void bind_function(cstring name, const z3::expr_vector &inputs) {
         // bit<0> has only one possible value.
         if (!val.is_numeral()) {
-            val = val.ctx().function(name.c_str(), history.get_sort(), val.get_sort())(history);
+            val = applyFunction(name, inputs, val.get_sort());
         }
     }
 };

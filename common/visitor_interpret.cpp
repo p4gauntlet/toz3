@@ -18,7 +18,6 @@
 #include "toz3/common/util.h"
 #include "type_complex.h"
 #include "type_simple.h"
-#include "visitor_specialize.h"
 #include "z3++.h"
 
 namespace P4::ToZ3 {
@@ -154,8 +153,7 @@ bool Z3Visitor::preorder(const IR::P4Parser *p) {
     // Parsers can be both a var and a type
     // TODO: Take a closer look at this...
     state->add_type(p->name.name, p);
-    state->declare_var(p->name.name, allocate_instance<ControlInstance>(state, state, p, VarMap{}),
-                       p);
+    state->declare_var(p->name.name, allocate_instance<ControlInstance>(state, state, p), p);
     return false;
 }
 
@@ -163,8 +161,7 @@ bool Z3Visitor::preorder(const IR::P4Control *c) {
     // Controls can be both a decl and a type
     // TODO: Take a closer look at this...
     state->add_type(c->name.name, c);
-    state->declare_var(c->name.name, allocate_instance<ControlInstance>(state, state, c, VarMap{}),
-                       c);
+    state->declare_var(c->name.name, allocate_instance<ControlInstance>(state, state, c), c);
 
     return false;
 }
@@ -213,38 +210,42 @@ bool Z3Visitor::preorder(const IR::P4Table *t) {
     return false;
 }
 
+cstring Z3Visitor::instance_name(const IR::Declaration_Instance *decl) const {
+    // P4C preserves the instance path in @name when inlining a control.
+    // ToZ3 also reads checkpoints before the annotation parser has run.
+    const auto *anno = decl->getAnnotation(IR::Annotation::nameAnnotation);
+    const auto name = anno && anno->needsParsing() && anno->getUnparsed().size() == 1
+                          ? anno->getUnparsed().at(0)->text
+                          : decl->externalName();
+    return qualify_name(name);
+}
+
 bool Z3Visitor::preorder(const IR::Declaration_Instance *di) {
-    auto instance_name = di->name.name;
+    const auto name = di->name.name;
     const IR::Type *resolved_type = state->resolve_type(di->type);
     // TODO: Figure out a way to process packages
     if (resolved_type->is<IR::Type_Package>()) {
-        state->declare_static_decl(instance_name, allocate_instance<P4Declaration>(state, di));
+        state->declare_static_decl(name, allocate_instance<P4Declaration>(state, di));
         return false;
     }
+    const auto path = instance_name(di);
     if (const auto *te = resolved_type->to<IR::Type_Extern>()) {
         te = specialize_extern(te, *di->arguments);
-        state->declare_var(instance_name, state->gen_instance(state->instance_name(di), te), te);
+        state->declare_var(name, state->gen_instance(path, te), te);
         return false;
     }
     if (const auto *array = resolved_type->to<IR::Type_Array>()) {
         if (const auto *element = state->resolve_type(array->elementType)->to<IR::Type_Extern>()) {
             auto *specialized = array->clone();
             specialized->elementType = specialize_extern(element, *di->arguments);
-            auto *elements = state->gen_instance(state->instance_name(di), specialized);
-            state->declare_var(instance_name, elements, specialized);
+            auto *elements = state->gen_instance(path, specialized);
+            state->declare_var(name, elements, specialized);
             return false;
         }
     }
-    if (const auto *container = resolved_type->to<IR::IContainer>()) {
-        const auto path = state->instance_name(di);
-        auto var_map = state->merge_args_with_params(this, *di->arguments,
-                                                     *container->getConstructorParameters(),
-                                                     *container->getTypeParameters(), path);
-        resolved_type = resolved_type->apply(TypeModifier(&var_map.types))->checkedTo<IR::Type>();
-        state->declare_var(
-            instance_name,
-            allocate_instance<ControlInstance>(state, state, resolved_type, var_map.values, path),
-            resolved_type);
+    if (resolved_type->is<IR::IContainer>()) {
+        auto *instance = state->instantiate_control(this, resolved_type, *di->arguments, path);
+        state->declare_var(name, instance, instance->get_p4_type());
         return false;
     }
     P4C_UNIMPLEMENTED("Resolved type %s of type %s not supported, ", resolved_type,
