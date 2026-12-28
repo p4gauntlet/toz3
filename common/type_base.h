@@ -69,9 +69,13 @@ struct TableProperties {
     std::vector<const IR::KeyElement *> keys;
     std::vector<const IR::MethodCallExpression *> actions;
     const IR::MethodCallExpression *default_action = nullptr;
-    // TODO: Simplify
-    std::vector<std::pair<const IR::ListExpression *, const IR::MethodCallExpression *>> entries;
-    bool immutable;
+    struct Entry {
+        const IR::ListExpression *keys;
+        const IR::MethodCallExpression *action;
+        bool is_const = false;
+    };
+    std::vector<Entry> entries;
+    bool immutable = false;
 };
 
 class P4Z3Node : public ICastable {

@@ -16,7 +16,7 @@ admissible_inputs ∧ outputs_P ≠ outputs_Q
 
 A satisfying assignment gives a counterexample under the interpreter's model. An unsatisfiable query establishes equality under that model. If Z3 returns `unknown`, we report an error rather than treating the comparison as successful.
 
-We simplify the output tuple before comparison. In particular, we normalize some equivalent bit-vector operations so that compiler rewrites do not unnecessarily obscure relationships between packet reads. This reduces the solver's work without requiring the compiler's own normalization passes to run on either input.
+We simplify the inequality between the two output tuples in one step. For example, the result of a table lookup may occur in many output fields of both programs. Z3 can reuse the same simplified expression for all these occurrences and eliminate identical fields from the comparison. We also normalize multiplication by powers of two and shifts in packet offsets so that these two ways of computing an offset yield the same symbolic read.
 
 ## Preserving the input domain
 

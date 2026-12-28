@@ -30,7 +30,7 @@ class Z3Visitor : public Inspector, public EvaluationContext {
     P4State *state;
     // Inspector updates this context while visiting standalone roots.
     Context root_context;
-    cstring instance_name(const IR::Declaration_Instance *decl) const;
+    cstring instance_name(const auto *decl) const;
     const IR::Type_Extern *specialize_extern(const IR::Type_Extern *type,
                                              const IR::Vector<IR::Argument> &arguments);
     struct LoopContext {

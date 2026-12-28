@@ -548,9 +548,9 @@ class P4TableInstance : public P4Declaration, public FunctionClass {
  public:
     z3::expr hit;
     TableProperties table_props;
-    std::vector<const P4Z3Instance *> evaluated_keys;
+    std::map<cstring, z3::expr> action_matches;
     // constructor
-    explicit P4TableInstance(P4State *state, const IR::P4Table *p4t);
+    P4TableInstance(P4State *state, const IR::P4Table *table, cstring path);
     explicit P4TableInstance(P4State *state, const IR::StatOrDecl *decl, const z3::expr &hit,
                              TableProperties table_props);
     // Merge is a no-op here.
@@ -559,7 +559,7 @@ class P4TableInstance : public P4Declaration, public FunctionClass {
     P4TableInstance *copy() const override {
         auto *result =
             allocate_instance<P4TableInstance>(state, state, get_decl(), hit, table_props);
-        result->evaluated_keys = evaluated_keys;
+        result->action_matches = action_matches;
         return result;
     }
 
@@ -577,9 +577,6 @@ class P4TableInstance : public P4Declaration, public FunctionClass {
         std::string ret = "P4TableInstance(";
         return ret + get_decl()->toString() + ")";
     }
-    z3::expr produce_const_match(EvaluationContext *visitor,
-                                 std::vector<const P4Z3Instance *> *evaluated_keys,
-                                 const IR::ListExpression *entry_keys) const;
 };
 
 class ExternInstance : public P4Z3Instance {

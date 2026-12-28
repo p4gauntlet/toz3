@@ -83,12 +83,7 @@ z3::expr create_z3_struct(z3::context *ctx,
     auto before_sort =
         ctx->tuple_sort("State", z3_vec.size(), names.data(), z3_vec_sorts.data(), getters);
 
-    // Rewrite the complete summary once so Z3 can share work across output fields.
-    z3::params normalization(*ctx);
-    // P4C strength reduction replaces multiplication by powers of two with shifts.
-    // Canonicalize both forms before they become arguments of packet-read functions.
-    normalization.set("mul2concat", true);
-    return before_sort(z3_vec).simplify(normalization);
+    return before_sort(z3_vec);
 }
 
 void print_violation_error(const z3::solver &s, const Z3Prog &prog_before,
@@ -239,6 +234,9 @@ int compareProgs(z3::context *ctx, const std::vector<std::filesystem::path> &pro
                  const std::function<Z3Prog(const std::filesystem::path &)> &interpret,
                  bool allow_undefined, bool diagnostics) {
     z3::solver s(*ctx);
+    z3::params normalization(*ctx);
+    // Normalize multiplication by powers of two and shifts in packet offsets.
+    normalization.set("mul2concat", true);
     auto prog_before = interpret(prog_list.front());
     auto input_constraints = prog_before.input_constraints;
     auto z3_prog_before = create_z3_struct(ctx, prog_before.outputs);
@@ -253,7 +251,9 @@ int compareProgs(z3::context *ctx, const std::vector<std::filesystem::path> &pro
         // intact so diagnostics can retrieve its counterexample model.
         s.reset();
         s.add(input_constraints);
-        s.add(z3_prog_before != z3_prog_after);
+        // Simplify both sides together so Z3 rewrites shared terms once and
+        // eliminates identical observations before solving the query.
+        s.add((z3_prog_before != z3_prog_after).simplify(normalization));
         Logger::log_msg(1, "Checking... ");
         auto ret = s.check();
         Logger::log_msg(1, "Result: %s", ret);
@@ -261,7 +261,8 @@ int compareProgs(z3::context *ctx, const std::vector<std::filesystem::path> &pro
             std::cerr << "Rechecking whether violation is caused by "
                          "undefined behavior."
                       << std::endl;
-            ret = check_undefined(&s, z3_prog_before, z3_prog_after, input_constraints);
+            ret = check_undefined(&s, z3_prog_before.simplify(normalization),
+                                  z3_prog_after.simplify(normalization), input_constraints);
         }
         if (ret == z3::sat) {
             if (diagnostics) {

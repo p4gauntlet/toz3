@@ -2,7 +2,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -206,11 +205,12 @@ bool Z3Visitor::preorder(const IR::P4Action *a) {
 }
 
 bool Z3Visitor::preorder(const IR::P4Table *t) {
-    state->declare_static_decl(t->name.name, allocate_instance<P4TableInstance>(state, state, t));
+    auto *table = allocate_instance<P4TableInstance>(state, state, t, instance_name(t));
+    state->declare_static_decl(t->name.name, table);
     return false;
 }
 
-cstring Z3Visitor::instance_name(const IR::Declaration_Instance *decl) const {
+cstring Z3Visitor::instance_name(const auto *decl) const {
     // P4C preserves the instance path in @name when inlining a control.
     // ToZ3 also reads checkpoints before the annotation parser has run.
     const auto *anno = decl->getAnnotation(IR::Annotation::nameAnnotation);
@@ -469,47 +469,6 @@ SwitchCasePairs collect_switch_cases(z3::context *ctx, const IR::Vector<IR::Swit
     return branches;
 }
 
-std::map<cstring, z3::expr> table_action_conditions(Z3Visitor *visitor,
-                                                    const P4TableInstance *table) {
-    auto *state = visitor->get_state();
-    auto *ctx = state->get_z3_ctx();
-    std::map<cstring, z3::expr> action_matches;
-    if (!table->table_props.immutable) {
-        const auto name = table->table_props.table_name + "action_idx";
-        const auto action_taken = ctx->int_const(name.c_str());
-        int index = 0;
-        for (const auto *action : table->table_props.actions) {
-            action_matches.emplace(action->method->toString(), action_taken == index && table->hit);
-            ++index;
-        }
-        return action_matches;
-    }
-
-    auto evaluated_keys = table->evaluated_keys;
-    if (evaluated_keys.empty()) {
-        for (const auto *key : table->table_props.keys) {
-            visitor->visit(key->expression);
-            evaluated_keys.push_back(state->copy_expr_result());
-        }
-    }
-    const auto record = [&](cstring name, const z3::expr &condition) {
-        const auto [entry, inserted] = action_matches.emplace(name, condition);
-        if (!inserted) {
-            entry->second = entry->second || condition;
-        }
-    };
-    auto matched = ctx->bool_val(false);
-    for (const auto &entry : table->table_props.entries) {
-        const auto match = table->produce_const_match(visitor, &evaluated_keys, entry.first);
-        record(entry.second->method->toString(), match && !matched);
-        matched = matched || match;
-    }
-    if (const auto *defaultAction = table->table_props.default_action) {
-        record(defaultAction->method->toString(), !matched);
-    }
-    return action_matches;
-}
-
 }  // namespace
 
 bool Z3Visitor::preorder(const IR::SwitchStatement *ss) {
@@ -518,7 +477,7 @@ bool Z3Visitor::preorder(const IR::SwitchStatement *ss) {
     SwitchCasePairs stmt_vector;
 
     if (const auto *table = switch_expr->to<P4TableInstance>()) {
-        const auto actions = table_action_conditions(this, table);
+        const auto &actions = table->action_matches;
         stmt_vector =
             collect_switch_cases(state->get_z3_ctx(), ss->cases, [&](const IR::Expression *label) {
                 const auto action =
